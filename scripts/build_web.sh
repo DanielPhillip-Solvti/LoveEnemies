@@ -83,6 +83,8 @@ npx --yes "$LOVEJS_PKG" "${ARGS[@]}" "$LOVE_FILE" "$BUILD"
 
 # Replace love.js's resizing shell (which resizes the LÖVE window to the CSS
 # box) with one that keeps the fixed 1280x720 canvas and scales only its CSS box.
+# sw.js adds COOP/COEP headers on hosts (like GitHub Pages) that cannot set them.
+cp "$ROOT/scripts/web/sw.js" "$BUILD/sw.js"
 node -e '
 const fs = require("fs");
 const [tpl, out, title, memory] = process.argv.slice(1);

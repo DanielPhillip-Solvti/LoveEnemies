@@ -137,12 +137,53 @@
         };
       };
 
-      var applicationLoad = function(e) {
-        Love(Module);
-      };
+      function bootGame() {
+        if (window.__gameBooted) return;
+        window.__gameBooted = true;
+        var script = document.createElement('script');
+        script.src = 'love.js';
+        script.onload = function () { Love(Module); };
+        document.body.appendChild(script);
+      }
     </script>
     <script type="text/javascript" src="game.js"></script>
-    <script async type="text/javascript" src="love.js" onload="applicationLoad(this)"></script>
+    <script type="text/javascript">
+      (function () {
+        var RELOAD_KEY = 'coi-reload-attempted';
+        if (window.crossOriginIsolated) {
+          sessionStorage.removeItem(RELOAD_KEY);
+          bootGame();
+          return;
+        }
+        if (!('serviceWorker' in navigator)) {
+          bootGame();
+          return;
+        }
+        // Hosts like GitHub Pages cannot send COOP/COEP headers; a service
+        // worker adds them so SharedArrayBuffer and pthreads are available.
+        Module.setStatus('Preparing...');
+        navigator.serviceWorker.register('sw.js').then(function () {
+          return navigator.serviceWorker.ready;
+        }).then(function () {
+          var reloadOnce = function () {
+            if (sessionStorage.getItem(RELOAD_KEY)) {
+              bootGame();
+              return;
+            }
+            sessionStorage.setItem(RELOAD_KEY, '1');
+            window.location.reload();
+          };
+          if (navigator.serviceWorker.controller) {
+            reloadOnce();
+          } else {
+            navigator.serviceWorker.addEventListener('controllerchange', reloadOnce, { once: true });
+            setTimeout(bootGame, 3000);
+          }
+        }).catch(function () {
+          bootGame();
+        });
+      })();
+    </script>
     <footer>
       <p>Built with <a href="https://github.com/Davidobot/love.js">love.js</a> <button onclick="goFullScreen();">Go Fullscreen</button><br>Hint: Reload the page if screen is blank</p>
     </footer>
