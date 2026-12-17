@@ -10,14 +10,15 @@
 - Catch-net channel device: holds enemies while active, keeps them weighing pressure plates, releases when off, and drops a captured carrier's bone.
 - Sturdy guard profile (`guard` flag) with high health and reduced attack damage/knockback; bark and lures still move guards.
 - Post guards (`anchored` flag) that hold their patrol position until lured or bark-scared away.
-- Built-in strategic levels: Bait and Weight, Heel, Off the Post, Fetch and Run.
+- Built-in strategic levels: Bait and Weight, Heel, Off the Post, Fetch and Run, Bone Bait, Echo Snare.
+- Branching escape level: Forked Yard (decoy lure on the ground route or sight-sentry catwalk climb above).
 - Headless tests for lure, net/plate latching, guard resistance, serialization, and intended-solution captures.
-- Autoplayer strategy support for luring guards onto netted plates, bark-pushing guards, and the lever-armed escape net.
+- Autoplayer strategy support for luring guards onto netted plates, bark-pushing guards, the lever-armed escape net, two-channel plate/separately-armed-net locks (STEAL bone-bait and echo-sensor bark snare), and decoy lure throws while carrying the bone.
 
 ## Next
 - Playtest the four strategic levels by hand and tune guard health, lure lifetime/range, and net sizes.
 - Surface lure/guard settings more clearly in the editor UI (values currently round-trip through level data; net geometry/channel are editable).
-- Add new puzzle topologies only after the first four prove fun; extend autoplayer checks for each.
+- Add new puzzle topologies one at a time, each with its own intended-solution assertions and autoplayer support.
 
 ## Later presentation
 - Particle effects

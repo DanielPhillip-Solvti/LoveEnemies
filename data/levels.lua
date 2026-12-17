@@ -976,5 +976,203 @@ return {
                     flightSpeed = 760
                 }
             }
+        },
+
+    {
+            id = "strategy_bone_bait",
+            name = "Strategy · Bone Bait",
+            data = {
+                playerSpawn = {
+                    archetype = "walk_jump_ranged",
+                    tx = 4,
+                    ty = 13,
+                    stats = {
+                        maxHp = 220,
+                        moveSpeed = 270,
+                        damage = 22,
+                        cooldown = 0.42
+                    }
+                },
+                enemySpawns = {
+                    { archetype = "walk_melee", tx = 24, ty = 13, stats = { maxHp = 65, moveSpeed = 120, damage = 10, cooldown = 0.8 } },
+                    { archetype = "walk_jump_melee", tx = 44, ty = 13, guard = true, anchored = true, stats = { maxHp = 900, moveSpeed = 190, damage = 10, cooldown = 0.8 }, patrol = { tx1 = 44, ty1 = 13, tx2 = 44, ty2 = 13, aggro = 120, aggroCooldown = 8 } },
+                },
+                tileLayout = {
+                    "################################################################",
+                    "#..............................................................#",
+                    "#..............................................................#",
+                    "#..............................................................#",
+                    "#..............................................................#",
+                    "#..............................................................#",
+                    "#..............................................................#",
+                    "#..............................................................#",
+                    "#..............................................................#",
+                    "#..............................................................#",
+                    "#..............................................................#",
+                    "#.....................................############.............#",
+                    "#....................................#.........................#",
+                    "################################################################"
+                },
+                platforms = {},
+                hazards = {
+                    { kind = "lever", x = 240, y = 398, w = 28, h = 36, channel = "B" },
+                    { kind = "net", x = 1328, y = 404, w = 80, h = 24, channel = "B" },
+                    { kind = "plate", x = 1328, y = 410, w = 96, h = 12, channel = "A" },
+                    { kind = "gate", x = 1616, y = 276, w = 32, h = 280, channel = "A" }
+                },
+                decor = {
+                    { kind = "hill", layer = "background", x = 180, y = 430, scale = 1.7, flip = false },
+                    { kind = "hill", layer = "background", x = 1000, y = 440, scale = 2.1, flip = false },
+                    { kind = "hill", layer = "background", x = 1780, y = 430, scale = 1.8, flip = false },
+                    { kind = "star", layer = "background", x = 420, y = 70, scale = 0.7, flip = false },
+                    { kind = "star", layer = "background", x = 1200, y = 90, scale = 0.8, flip = false },
+                    { kind = "tree", layer = "midground", x = 70, y = 420, scale = 1, flip = false },
+                    { kind = "tree", layer = "midground", x = 1950, y = 430, scale = 1.1, flip = false }
+                },
+                objective = {
+                    enabled = true,
+                    carrierIndex = 1,
+                    doghouse = {
+                        tx = 60,
+                        ty = 13
+                    }
+                }
+            }
+        },
+    {
+            id = "strategy_echo_snare",
+            name = "Strategy · Echo Snare",
+            data = {
+                playerSpawn = {
+                    archetype = "walk_jump_ranged",
+                    tx = 5,
+                    ty = 13,
+                    stats = {
+                        maxHp = 220,
+                        moveSpeed = 270,
+                        damage = 22,
+                        cooldown = 0.42
+                    }
+                },
+                enemySpawns = {
+                    { archetype = "walk_jump_melee", tx = 17, ty = 13, guard = true, anchored = true, stats = { maxHp = 900, moveSpeed = 190, damage = 10, cooldown = 0.8 }, patrol = { tx1 = 17, ty1 = 13, tx2 = 17, ty2 = 13, aggro = 120, aggroCooldown = 8 } },
+                    { archetype = "walk_melee", tx = 38, ty = 13, stats = { maxHp = 75, moveSpeed = 150, damage = 12, cooldown = 0.8 } },
+                },
+                tileLayout = {
+                    "####################################################",
+                    "#..................................................#",
+                    "#..................................................#",
+                    "#..................................................#",
+                    "#..................................................#",
+                    "#..................................................#",
+                    "#..................................................#",
+                    "#..................................................#",
+                    "#..................................................#",
+                    "#..................................................#",
+                    "#..................................................#",
+                    "#..................................................#",
+                    "#..................................................#",
+                    "####################################################"
+                },
+                platforms = {},
+                hazards = {
+                    { kind = "echo_sensor", x = 486, y = 400, w = 28, h = 28, channel = "B" },
+                    { kind = "net", x = 608, y = 404, w = 96, h = 24, channel = "B" },
+                    { kind = "plate", x = 608, y = 410, w = 96, h = 12, channel = "A" },
+                    { kind = "gate", x = 848, y = 276, w = 32, h = 280, channel = "A" }
+                },
+                decor = {
+                    { kind = "hill", layer = "background", x = 160, y = 430, scale = 1.7, flip = false },
+                    { kind = "hill", layer = "background", x = 850, y = 440, scale = 2.1, flip = false },
+                    { kind = "hill", layer = "background", x = 1500, y = 430, scale = 1.8, flip = false },
+                    { kind = "star", layer = "background", x = 420, y = 70, scale = 0.7, flip = false },
+                    { kind = "star", layer = "background", x = 1240, y = 86, scale = 0.8, flip = false },
+                    { kind = "tree", layer = "midground", x = 70, y = 420, scale = 1, flip = false },
+                    { kind = "tree", layer = "midground", x = 1600, y = 430, scale = 1.1, flip = false }
+                },
+                objective = {
+                    enabled = true,
+                    carrierIndex = 2,
+                    doghouse = {
+                        tx = 3,
+                        ty = 13
+                    }
+                }
+            }
+        },
+    {
+            id = "escape_forked_yard",
+            name = "Escape · Forked Yard",
+            data = {
+                playerSpawn = {
+                    archetype = "walk_jump_ranged",
+                    tx = 38,
+                    ty = 19,
+                    stats = {
+                        maxHp = 220,
+                        moveSpeed = 270,
+                        damage = 22,
+                        cooldown = 0.42
+                    }
+                },
+                enemySpawns = {
+                    { archetype = "walk_melee", tx = 44, ty = 19, guard = true, stats = { maxHp = 900, moveSpeed = 285, damage = 8, cooldown = 1.1 }, patrol = { tx1 = 30, ty1 = 19, tx2 = 46, ty2 = 19, aggro = 480, aggroCooldown = 10 } },
+                    { archetype = "walk_ranged", tx = 29, ty = 10, stats = { maxHp = 65, moveSpeed = 150, damage = 8, cooldown = 0.9 }, patrol = { tx1 = 27, ty1 = 10, tx2 = 33, ty2 = 10, aggro = 240, aggroCooldown = 4, requiresLOS = true } },
+                    { archetype = "walk_ranged", tx = 22, ty = 10, stats = { maxHp = 65, moveSpeed = 150, damage = 8, cooldown = 0.9 }, patrol = { tx1 = 20, ty1 = 10, tx2 = 25, ty2 = 10, aggro = 240, aggroCooldown = 4, requiresLOS = true } },
+                    { archetype = "walk_ranged", tx = 15, ty = 10, stats = { maxHp = 65, moveSpeed = 150, damage = 8, cooldown = 0.9 }, patrol = { tx1 = 13, ty1 = 10, tx2 = 18, ty2 = 10, aggro = 240, aggroCooldown = 4, requiresLOS = true } },
+                },
+                tileLayout = {
+                    "################################################",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..........#......#......#.....................#",
+                    "#...===============================............#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#.............................======...........#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..................................=====.......#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "################################################"
+                },
+                platforms = {},
+                hazards = {},
+                decor = {
+                    { kind = "hill", layer = "background", x = 160, y = 590, scale = 1.8, flip = false },
+                    { kind = "hill", layer = "background", x = 800, y = 620, scale = 2.3, flip = false },
+                    { kind = "hill", layer = "background", x = 1400, y = 600, scale = 1.9, flip = false },
+                    { kind = "star", layer = "background", x = 360, y = 80, scale = 0.7, flip = false },
+                    { kind = "star", layer = "background", x = 1000, y = 120, scale = 0.8, flip = false },
+                    { kind = "tree", layer = "midground", x = 80, y = 600, scale = 1, flip = false },
+                    { kind = "tree", layer = "midground", x = 1450, y = 610, scale = 1.1, flip = false },
+                    { kind = "tree", layer = "foreground", x = 60, y = 660, scale = 1.2, flip = false }
+                },
+                objective = {
+                    enabled = true,
+                    carrierIndex = 1,
+                    startWithPlayer = true,
+                    doghouse = {
+                        tx = 5,
+                        ty = 19
+                    }
+                },
+                lure = {
+                    enabled = true,
+                    uses = 2,
+                    cooldown = 0.8,
+                    lifetime = 4.0,
+                    range = 500,
+                    noticeRadius = 800,
+                    flightSpeed = 2000
+                }
+            }
         }
 }

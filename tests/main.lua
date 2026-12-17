@@ -1134,6 +1134,151 @@ test("sturdy guards resist attack damage and knockback but bark still moves them
     expect(math.abs(guard.vx) > 200, "bark should push the guard normally")
 end)
 
+test("a dropped bone baits an anchored guard into a separately armed net to hold a plate", function()
+    local data = flatLevelData(44, {
+        { archetype = "walk_melee", tx = 38, ty = 13,
+          stats = { maxHp = 75, moveSpeed = 140, damage = 10, cooldown = 0.8 } },
+        { archetype = "walk_jump_melee", tx = 25, ty = 13, guard = true, anchored = true,
+          stats = { maxHp = 900, moveSpeed = 190, damage = 10, cooldown = 0.8 },
+          patrol = { tx1 = 25, ty1 = 13, tx2 = 25, ty2 = 13, aggro = 120, aggroCooldown = 8 } },
+    }, {
+        { kind = "net", x = 704, y = 404, w = 96, h = 24, channel = "B" },
+        { kind = "plate", x = 704, y = 410, w = 96, h = 12, channel = "A" },
+        { kind = "gate", x = 1000, y = 276, w = 32, h = 280, channel = "A" },
+    }, { carrierIndex = 1 })
+    local sim = Sim.new(data)
+    local carrier = sim.enemies[1]
+    local guard = sim.enemies[2]
+    local plate = findHazard(sim, "plate", "A")
+    local gate = findHazard(sim, "gate", "A")
+    expect(gate.open == false, "gate should start closed")
+    expect(not guard.captured, "guard should start free")
+
+    sim.hazards:toggleChannel("B")
+    Combat.applyDamage(carrier, 5, 0, 0, 0)
+    -- Place the loose bone across the armed net from the guard, within STEAL range.
+    sim.objective:setLoose(630, 400, 0, 0)
+
+    local sawSteal = false
+    for _ = 1, 120 do
+        sim:step(1 / 60, { moveX = 0, moveY = 0 })
+        if guard.ai.state == "STEAL" then
+            sawSteal = true
+        end
+        if guard.captured then
+            break
+        end
+    end
+    expect(sawSteal, "guard should leave its post to steal the dropped bone")
+    expect(guard.captured == true, "guard should be caught crossing the armed net")
+    expect(guard.y > 390 and guard.y < 416, "guard should be caught on the ground over the plate")
+    expect(plate.pressed == true, "captured guard should weigh the plate")
+    expect(sim.hazards.channelOn.A == true, "plate channel A should stay active")
+    expect(gate.open == true, "gate A should open while the guard is held")
+end)
+
+test("an echo sensor can arm a net on another channel as one bark shoves a guard onto its plate", function()
+    local data = flatLevelData(44, {
+        { archetype = "walk_jump_melee", tx = 17, ty = 13, guard = true, anchored = true,
+          stats = { maxHp = 900, moveSpeed = 190, damage = 10, cooldown = 0.8 },
+          patrol = { tx1 = 17, ty1 = 13, tx2 = 17, ty2 = 13, aggro = 120, aggroCooldown = 8 } },
+        { archetype = "walk_melee", tx = 38, ty = 13,
+          stats = { maxHp = 75, moveSpeed = 150, damage = 12, cooldown = 0.8 } },
+    }, {
+        { kind = "echo_sensor", x = 486, y = 400, w = 28, h = 28, channel = "B" },
+        { kind = "net", x = 608, y = 404, w = 96, h = 24, channel = "B" },
+        { kind = "plate", x = 608, y = 410, w = 96, h = 12, channel = "A" },
+        { kind = "gate", x = 848, y = 276, w = 32, h = 280, channel = "A" },
+    }, { carrierIndex = 2 })
+    local sim = Sim.new(data)
+    local guard = sim.enemies[1]
+    local plate = findHazard(sim, "plate", "A")
+    local gate = findHazard(sim, "gate", "A")
+    sim.hazards:syncSolids(sim.tilemap)
+    expect(sim.hazards.channelOn.B == false, "sensor channel should start off")
+    expect(gate.open == false, "gate should start closed")
+
+    -- Stand left of the sensor/guard so the ring reaches the sensor before the guard.
+    sim.player.x = 448
+    sim.player.y = 405
+    for _ = 1, 3 do
+        sim:step(1 / 60, { moveX = 0, moveY = 0, barkHeld = true })
+    end
+    sim:step(1 / 60, { moveX = 0, moveY = 0, barkHeld = false })
+    for _ = 1, 90 do
+        sim:step(1 / 60, { moveX = 0, moveY = 0 })
+        if guard.captured then
+            break
+        end
+    end
+    expect(sim.hazards.latched.B == true, "bark ring should latch the echo sensor channel")
+    expect(guard.captured == true, "bark-pushed guard should be caught by the armed net")
+    expect(guard.y > 390 and guard.y < 416, "guard should be caught on the ground over the plate")
+    expect(plate.pressed == true, "captured guard should weigh the plate")
+    expect(sim.hazards.channelOn.A == true, "plate channel A should open the gate")
+    expect(gate.open == true, "gate A should open while the guard is held")
+end)
+
+test("escape forked yard upper catwalk route is physically traversable", function()
+    local raw = Levels.builtinData("escape_forked_yard")
+    expect(type(raw) == "table", "escape_forked_yard built-in missing")
+    local data = {}
+    for k, v in pairs(raw) do
+        data[k] = v
+    end
+    data.enemySpawns = {}
+    local sim = Sim.new(data)
+    local p = sim.player
+    local function climb(tx, ty, label, timeout)
+        local t = 0
+        while t < timeout do
+            local intent = { moveX = 0, moveY = 0 }
+            local dx = tx - p.x
+            if math.abs(dx) > 8 then
+                intent.moveX = (dx > 0) and 1 or -1
+            end
+            if p.onGround then
+                if p.y > ty + 8 then
+                    intent.jumpPressed = true
+                    intent.jumpHeld = true
+                end
+            elseif (p.airJumpsLeft or 0) > 0 and p.vy > -40 and p.y > ty + 8 then
+                intent.jumpPressed = true
+                intent.jumpHeld = true
+            elseif p.vy < 0 and p.y > ty then
+                intent.jumpHeld = true
+            end
+            sim:step(1 / 60, intent)
+            t = t + 1 / 60
+            if p.onGround and math.abs(p.y - ty) < 8 and math.abs(p.x - tx) < 28 then
+                return true
+            end
+        end
+        return false
+    end
+    expect(climb(1232, 469, "climb tier 1", 5), "should reach the first climb platform")
+    expect(climb(1072, 373, "climb tier 2", 5), "should reach the second climb platform")
+    expect(climb(1040, 277, "catwalk", 5), "should reach the upper catwalk")
+    -- Walk left over the catwalk cover blocks, then let the edge drop into the doghouse.
+    local t = 0
+    while t < 10 and not sim.objective:isWon() do
+        local intent = { moveX = -1, moveY = 0 }
+        if p.x < 140 and not p.onGround and p.vy > 0 then
+            intent.moveX = 0
+        elseif p.onGround then
+            local probeX = p.x - (p.halfW + 7)
+            local blocked = Collision.overlapsSolid(sim.tilemap, probeX, p.y, p.halfW * 0.55, p.halfH * 0.9)
+            if blocked then
+                intent.jumpPressed = true
+                intent.jumpHeld = true
+            end
+        end
+        sim:step(1 / 60, intent)
+        t = t + 1 / 60
+    end
+    expect(sim.objective:isWon() == true, "upper catwalk route should reach the doghouse")
+end)
+
 test("built-in levels are winnable by an automated playthrough", function()
     local entries = Levels.builtinEntries()
     expect(#entries >= 6, "expected all built-in levels")
@@ -1145,18 +1290,24 @@ test("built-in levels are winnable by an automated playthrough", function()
         escape_lockdown = { "A", "B", "C", "D" }, -- shutter levers seal pursuers behind
         strategy_off_the_post = { "B" }, -- lever arms the holding net
         strategy_fetch_and_run = { "A" }, -- lever opens the gate and arms the escape net
+        strategy_bone_bait = { "B" }, -- lever arms the two-channel catch net
+        strategy_echo_snare = { "B" }, -- bark ring latches the echo sensor that arms the net
     }
     local expectedActive = {
         strategy_bait_and_weight = { "A" },
         strategy_heel = { "A" },
         strategy_off_the_post = { "A", "B" },
         strategy_fetch_and_run = { "A" },
+        strategy_bone_bait = { "A" }, -- captured guard weighs plate A
+        strategy_echo_snare = { "A" }, -- captured guard weighs plate A
     }
     local expectedCaptures = {
         strategy_bait_and_weight = 1,
         strategy_heel = 1,
         strategy_off_the_post = 1,
         strategy_fetch_and_run = 2,
+        strategy_bone_bait = 1,
+        strategy_echo_snare = 1,
     }
     local failures = {}
     for _, entry in ipairs(entries) do
@@ -1207,6 +1358,12 @@ test("built-in levels are winnable by an automated playthrough", function()
             if minCaptures and (result.captures or 0) < minCaptures then
                 failures[#failures + 1] = string.format("%s captured %d enemies, expected at least %d",
                     entry.id, result.captures or 0, minCaptures)
+            end
+            if entry.id == "escape_forked_yard" then
+                local lure = result.sim and result.sim.lure
+                if not (lure and lure.config.uses > 0 and lure.usesLeft < lure.config.uses) then
+                    failures[#failures + 1] = "escape_forked_yard won without using the decoy lure"
+                end
             end
         end
     end

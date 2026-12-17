@@ -97,12 +97,15 @@ These mechanics are implemented for the strategic levels; tune numbers through l
 
 ## 6. Built Strategic Levels
 
-The first four strategic levels are implemented as built-ins and auto-played in the test suite:
+The strategic levels are implemented as built-ins and auto-played in the test suite:
 
 - **Strategy · Bait and Weight** — a net and plate on channel A hold the gate to the carrier closed until a guard is lured onto them and caught.
 - **Strategy · Heel** — the same gate wiring, but the toy is unavailable; bark-push the guard onto the netted plate.
 - **Strategy · Off the Post** — an anchored guard weighs plate A, which closes an inverted shutter. Pull the lever to arm net B, then lure the guard onto it. The guard is held away from the post and the shutter stays open.
 - **Strategy · Fetch and Run** — pulling the lever opens the gate to the carrier and simultaneously arms a large net in the passage. Tough guards chase the slowed carrier on the way back and are caught crossing it.
+- **Strategy · Bone Bait** — net B and plate A are on *different* channels. Pull the lever to arm the ground net on B, then shoot the carrier near the low-tunnel guard so the dropped bone's `STEAL` instinct pulls the guard across the armed net and onto plate A; the caught guard latches plate A's gate open. The ceiling prevents getting behind the guard to bark-push it.
+- **Strategy · Echo Snare** — the net's channel B is armed only by an echo sensor placed closer to the player than the guard. One bark ring crosses the sensor first (arming net B), then shoves the anchored guard onto plate A inside that net; the captured guard holds plate A's gate open. Barking again toggles the sensor off and releases the guard.
+- **Escape · Forked Yard** — starts with the player carrying the bone and offers a real route choice. On the ground route the player throws the toy away from the doghouse so the fast sturdy guard chasing from behind turns into `INVESTIGATE`; the upper route climbs three one-way tiers, crosses a catwalk broken by cover blocks and sight-based sentries (`requiresLOS = true`), and drops off the left edge into the doghouse. Without the lure the ground guard repeatedly knocks the slowed player down.
 
 ## 7. Level Design Rules
 

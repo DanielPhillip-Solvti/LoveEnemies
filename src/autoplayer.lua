@@ -430,6 +430,50 @@ local function findStrategy(sim)
                         return { kind = "plateCatch", gate = gate, plate = plate, net = net, guard = guard }
                     end
                 end
+                -- Two-channel contraptions: a plate channel (gate) and a
+                -- separately armed net channel overlapping the plate. The
+                -- net holds a guard on the plate once it is armed.
+                if plate then
+                    local trapNet = nil
+                    for _, h in ipairs(sim.hazards.list) do
+                        if h.kind == "net" and h.channel ~= "" and h.channel ~= gate.channel
+                           and rectsOverlap(h, plate) then
+                            trapNet = h
+                            break
+                        end
+                    end
+                    if trapNet then
+                        local lever, echo = nil, nil
+                        for _, h in ipairs(sim.hazards.list) do
+                            if h.channel == trapNet.channel then
+                                if h.kind == "lever" then lever = h
+                                elseif h.kind == "echo_sensor" then echo = h end
+                            end
+                        end
+                        local guard, bestD = nil, math.huge
+                        for _, e in ipairs(sim.enemies) do
+                            if e.alive and not e.captured and e ~= carrier then
+                                local d = dist(e.x, e.y, plate.x, plate.y)
+                                if d < bestD then
+                                    guard, bestD = e, d
+                                end
+                            end
+                        end
+                        if guard and lever then
+                            return {
+                                kind = "boneBait", gate = gate, plate = plate,
+                                net = trapNet, lever = lever, guard = guard,
+                                carrier = carrier,
+                            }
+                        elseif guard and echo then
+                            return {
+                                kind = "echoSnare", gate = gate, plate = plate,
+                                net = trapNet, sensor = echo, guard = guard,
+                                carrier = carrier,
+                            }
+                        end
+                    end
+                end
             else
                 local guard, plate = nil, nil
                 for _, h in ipairs(sim.hazards.list) do
@@ -603,6 +647,96 @@ function Bot:runStrategy(dt, intent, task)
             return intent
         end
         return intent
+    elseif task.kind == "boneBait" then
+        local hz = sim.hazards
+        local obj = sim.objective
+        local lever = task.lever
+        local netOn = hz.channelOn[task.net.channel] == true
+        if not netOn then
+            local dLever = dist(p.x, p.y, lever.x, lever.y)
+            if dLever <= 48 then
+                intent.moveX = 0
+                intent.interact = true
+            else
+                self:walkStraight(intent, lever.x, dt)
+            end
+            return intent
+        end
+        local guard = task.guard
+        local target = nil
+        if obj.state == "carried" and obj.holder and obj.holder ~= p then
+            target = obj.holder
+        end
+        if target and target.alive then
+            local dGuard = dist(target.x, target.y, guard.x, guard.y)
+            local dPlayer = dist(p.x, p.y, target.x, target.y)
+            if dGuard > 285 or dPlayer > 330 then
+                -- Herd / approach from the left; stop before crossing the
+                -- barrier/plate so the guard stays the one to reach the bait.
+                local tx = math.min(target.x, task.plate.x - 190)
+                self:walkStraight(intent, tx, dt)
+            else
+                intent.moveX = 0
+                if dPlayer > 560 then
+                    self:walkStraight(intent, target.x, dt)
+                end
+                local t = dPlayer / math.max(1, p.attack.projectileSpeed or 520)
+                local ax = target.x + (target.vx or 0) * t
+                local ay = target.y + (target.vy or 0) * t
+                if (not target.onGround) and target.movement and not target.movement.canFly then
+                    ay = ay + 0.5 * 1150 * t * t
+                end
+                intent.aimX = ax
+                intent.aimY = ay
+                local los = Collision.hasLineOfSight(sim.tilemap, p.x, p.y, target.x, target.y)
+                if los and dPlayer <= 620 and p.attackCooldown <= 0 then
+                    intent.attackPressed = true
+                end
+            end
+            return intent
+        end
+        -- Bone is loose: wait for the guard to take the bait and be caught
+        -- before collecting it (picking it up early calls off STEAL).
+        if obj.state == "loose" then
+            intent.moveX = 0
+            return intent
+        end
+        if obj.state == "carried" and obj.holder == p then
+            local dh = obj.doghouse
+            self:walkStraight(intent, dh.x, dt)
+            return intent
+        end
+        return intent
+    elseif task.kind == "echoSnare" then
+        local hz = sim.hazards
+        local guard = task.guard
+        local sensor = task.sensor
+        if guard.captured then
+            intent.moveX = 0
+            return intent
+        end
+        if self.echoTrapWait and self.echoTrapWait > 0 then
+            self.echoTrapWait = self.echoTrapWait - dt
+            intent.moveX = 0
+            return intent
+        end
+        local standX = sensor.x - 38
+        if sensor.x >= guard.x then
+            standX = guard.x - 110
+        end
+        local dx = standX - p.x
+        if math.abs(dx) > 10 then
+            self:walkStraight(intent, standX, dt)
+            return intent
+        end
+        intent.moveX = 0
+        local netOn = hz.channelOn[task.net.channel] == true
+        if not netOn then
+            self.herdHold = 0.04
+            intent.barkHeld = true
+            self.echoTrapWait = 1.0
+        end
+        return intent
     end
     return intent
 end
@@ -624,6 +758,37 @@ function Bot:update(dt)
     }
     if not p.alive then
         return intent
+    end
+
+    -- Escape-with-bone levels that provide a lure: toss it away from the
+    -- doghouse to pull nearby pursuers off the escape route.
+    local decoyObj = sim.objective
+    if decoyObj.state == "carried" and decoyObj.holder == p
+       and sim.lure and sim.lure:isEnabled()
+       and sim.setup and sim.setup.objective and sim.setup.objective.startWithPlayer
+       and sim.lure:canThrow() and not sim.lure.active and not sim.lure.flying then
+        local threat = nil
+        for _, e in ipairs(sim.enemies) do
+            if e.alive and not e.captured then
+                if dist(p.x, p.y, e.x, e.y) <= 470 then
+                    threat = e
+                    break
+                end
+            end
+        end
+        if threat then
+            local dh = decoyObj.doghouse
+            local dx, dy = p.x - dh.x, p.y - dh.y
+            local len = math.sqrt(dx * dx + dy * dy)
+            if len < 1 then dx, dy, len = 1, 0, 1 end
+            local throwDist = math.min(sim.lure.config.range * 0.9, 470)
+            intent.aimX = p.x + dx / len * throwDist
+            intent.aimY = p.y + dy / len * throwDist - 20
+            intent.lurePressed = true
+            self.lastMissionKind = "decoy"
+            self.lastFocus = threat
+            return intent
+        end
     end
 
     local strategy = findStrategy(sim)
