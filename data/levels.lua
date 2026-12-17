@@ -1174,5 +1174,79 @@ return {
                     flightSpeed = 2000
                 }
             }
+        },
+    {
+            id = "traversal_spring_circuit",
+            name = "Traversal · Spring Circuit",
+            data = {
+                playerSpawn = {
+                    archetype = "walk_ranged",
+                    tx = 4,
+                    ty = 25,
+                    stats = {
+                        maxHp = 220,
+                        moveSpeed = 270,
+                        damage = 22,
+                        cooldown = 0.42
+                    }
+                },
+                enemySpawns = {
+                    { archetype = "walk_melee", tx = 6, ty = 9, stats = { maxHp = 45, moveSpeed = 120, damage = 6, cooldown = 1.2 } },
+                },
+                tileLayout = {
+                    "##############################",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#...........#................#",
+                    "############........#######..#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#...........===========......#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "#............................#",
+                    "##############################"
+                },
+                platforms = {},
+                hazards = {
+                    { kind = "lever", x = 200, y = 782, w = 28, h = 36, channel = "A" },
+                    { kind = "bounce", x = 496, y = 792, w = 64, h = 16, angle = 270, redirectAngle = 270, strength = 900, channel = "A" },
+                    { kind = "lever", x = 690, y = 526, w = 28, h = 36, channel = "B" },
+                    { kind = "bounce", x = 560, y = 536, w = 64, h = 16, angle = 255, redirectAngle = 255, strength = 900, channel = "B" },
+                    { kind = "lever", x = 120, y = 270, w = 28, h = 36, channel = "C" },
+                    { kind = "bounce", x = 350, y = 280, w = 64, h = 16, angle = 320, redirectAngle = 320, strength = 900, channel = "C" }
+                },
+                decor = {
+                    { kind = "hill", layer = "background", x = 160, y = 800, scale = 1.9, flip = false },
+                    { kind = "hill", layer = "background", x = 760, y = 820, scale = 2.3, flip = false },
+                    { kind = "star", layer = "background", x = 280, y = 90, scale = 0.7, flip = false },
+                    { kind = "star", layer = "background", x = 720, y = 180, scale = 0.8, flip = false },
+                    { kind = "star", layer = "background", x = 540, y = 320, scale = 0.6, flip = false },
+                    { kind = "tree", layer = "midground", x = 80, y = 780, scale = 1.0, flip = false },
+                    { kind = "tree", layer = "midground", x = 860, y = 790, scale = 1.1, flip = false }
+                },
+                objective = {
+                    enabled = true,
+                    carrierIndex = 1,
+                    doghouse = {
+                        tx = 24,
+                        ty = 9
+                    }
+                }
+            }
         }
 }

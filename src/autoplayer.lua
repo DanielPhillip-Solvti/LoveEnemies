@@ -12,6 +12,269 @@ local function sign(v)
     return 0
 end
 
+local movementIdOf
+
+local BOUNCE_GRAVITY = 1150
+local BOUNCE_DT = 1 / 60
+
+local function approachValue(v, target, maxDelta)
+    if v < target then
+        return math.min(v + maxDelta, target)
+    elseif v > target then
+        return math.max(v - maxDelta, target)
+    end
+    return target
+end
+
+local function isLatchedTrigger(h)
+    if not h or not h.channel or h.channel == "" then
+        return false
+    end
+    if (h.pulse or 0) > 0 then
+        return false
+    end
+    return h.kind == "lever" or h.kind == "echo_sensor" or h.kind == "attack_switch"
+end
+
+-- Find a latched trigger for `channel` that can be operated from a node in
+-- the reachable navgraph distance map. Returns { hazard, node } or nil.
+local function findTriggerInArea(sim, channel, distMap)
+    local nav = sim.navgraph
+    local best, bestScore = nil, math.huge
+    for _, h in ipairs(sim.hazards.list) do
+        if h.channel == channel and isLatchedTrigger(h) then
+            for id, travel in pairs(distMap) do
+                if travel < math.huge then
+                    local node = nav.nodes[id]
+                    if node then
+                        local d = dist(node.x, node.y, h.x, h.y)
+                        local ok = false
+                        if h.kind == "lever" then
+                            ok = d <= 72
+                        elseif h.kind == "echo_sensor" then
+                            ok = d <= 180
+                        elseif h.kind == "attack_switch" then
+                            ok = d <= 460
+                                and Collision.hasLineOfSight(sim.tilemap, node.x, node.y, h.x, h.y)
+                        end
+                        if ok then
+                            local score = d + travel * 0.05
+                            if score < bestScore then
+                                best = { hazard = h, node = node }
+                                bestScore = score
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- Find a reachable standing node on the launch edge of a bounce pad.
+local function findPadLaunchNode(sim, pad, distMap, side, p)
+    local nav = sim.navgraph
+    local floorTop = pad.y + pad.h * 0.5
+    local launchX = pad.x + side * (pad.w * 0.5 + p.halfW)
+    local launchY = floorTop - p.halfH
+    local best, bestScore = nil, math.huge
+    for id, travel in pairs(distMap) do
+        if travel < math.huge then
+            local node = nav.nodes[id]
+            if node and node.kind == "ground"
+               and math.abs(node.y - (floorTop - 12)) <= 6 then
+                local dx = math.abs(node.x - launchX)
+                if dx <= 24 then
+                    local score = dx + travel * 0.001
+                    if score < bestScore then
+                        best = node
+                        bestScore = score
+                    end
+                end
+            end
+        end
+    end
+    if not best then
+        return nil, launchX, launchY
+    end
+    return best, launchX, launchY
+end
+
+-- Predict where a fixed midair steering policy lands after launching from a
+-- pad. This mirrors Actor's airborne horizontal acceleration and gravity so
+-- the planner can match real landings without special-casing any level.
+local function predictBounceLanding(sim, pad, launchX, launchY, steerDir, p, mv, angleDeg)
+    local nav = sim.navgraph
+    local tm = sim.tilemap
+    local speed = (p.movement.moveSpeed or 245) * (p.speedMul or 1)
+    local airAccel = p.movement.airAccel or 800
+    local ang = math.rad(angleDeg)
+    local vx = math.cos(ang) * pad.strength
+    local vy = math.sin(ang) * pad.strength
+    local targetVx = steerDir * speed
+    local x, y = launchX, launchY
+    local hw = math.max(4, p.halfW - 2)
+    local hh = math.max(4, p.halfH - 2)
+    for _ = 1, 240 do
+        vx = approachValue(vx, targetVx, airAccel * BOUNCE_DT)
+        local prevY = y
+        vy = vy + BOUNCE_GRAVITY * BOUNCE_DT
+        x = x + vx * BOUNCE_DT
+        y = y + vy * BOUNCE_DT
+        if x < 0 or x > tm.width or y < 0 or y > tm.height + 120 then
+            return nil
+        end
+        if vy > 0 then
+            local bestNode, bestDx = nil, math.huge
+            for _, n in ipairs(nav.nodes) do
+                if n.kind == "ground" and nav:isNodeValidForMovement(n, mv) then
+                    local standY = n.y + 1
+                    if prevY <= standY + 0.5 and y >= standY - 0.5 then
+                        local dx = math.abs(x - n.x)
+                        if dx <= 22 and dx < bestDx then
+                            bestNode = n
+                            bestDx = dx
+                        end
+                    end
+                end
+            end
+            if bestNode then
+                return bestNode
+            end
+        end
+        if Collision.overlapsSolid(tm, x, y - 1, hw, hh) then
+            return nil
+        end
+    end
+    return nil
+end
+
+local function targetReachableFromArea(sim, distMap, mv, tx, ty, maxGoalDist)
+    local nav = sim.navgraph
+    local goal = nav:findNearestNode(tx, ty, mv, true)
+    if not goal then
+        return false
+    end
+    if dist(goal.x, goal.y, tx, ty) > (maxGoalDist or 140) then
+        return false
+    end
+    local travel = distMap[goal.id]
+    return travel ~= nil and travel < math.huge
+end
+
+-- BFS over bounce-pad hops. Each hop records a pad, an accessible latched
+-- trigger if the pad channel is off, a launch side, and the steering input
+-- held during the flight.
+local function buildBouncePlan(sim, tx, ty, maxGoalDist)
+    local nav = sim.navgraph
+    local p = sim.player
+    local mv = movementIdOf(p)
+    local startNode = nav:findNearestNode(p.x, p.y, mv, true)
+    if not startNode then
+        return nil
+    end
+    local pads = {}
+    for _, h in ipairs(sim.hazards.list) do
+        if h.kind == "bounce" then
+            pads[#pads + 1] = h
+        end
+    end
+    if #pads == 0 then
+        return nil
+    end
+    local baseChannels = {}
+    for _, ch in ipairs({ "A", "B", "C", "D" }) do
+        baseChannels[ch] = sim.hazards.channelOn[ch] == true
+    end
+    local startDist = nav:computeDistancesFrom(startNode.id, mv)
+    local queue = {
+        {
+            landingId = startNode.id,
+            distMap = startDist,
+            channels = baseChannels,
+            steps = {},
+        },
+    }
+    local visited = { [startNode.id] = true }
+    local head = 1
+    local maxHops = 4
+    while head <= #queue do
+        local state = queue[head]
+        head = head + 1
+        if targetReachableFromArea(sim, state.distMap, mv, tx, ty, maxGoalDist) then
+            return state.steps
+        end
+        if #state.steps >= maxHops then
+            -- stop expanding this branch
+        else
+            for _, pad in ipairs(pads) do
+                local angleDeg
+                if pad.channel ~= "" then
+                    angleDeg = pad.redirectAngle or pad.angle
+                else
+                    angleDeg = pad.angle
+                end
+                local channel = pad.channel
+                local channelOn = (channel == "" or state.channels[channel] == true)
+                local triggerInfo = nil
+                local nextChannels = state.channels
+                if not channelOn then
+                    triggerInfo = findTriggerInArea(sim, channel, state.distMap)
+                    if triggerInfo then
+                        nextChannels = {}
+                        for k, v in pairs(state.channels) do nextChannels[k] = v end
+                        nextChannels[channel] = true
+                    end
+                end
+                if channelOn or triggerInfo then
+                    local preferredSide
+                    if triggerInfo then
+                        preferredSide = (triggerInfo.hazard.x <= pad.x) and -1 or 1
+                    else
+                        preferredSide = (p.x <= pad.x) and -1 or 1
+                    end
+                    local sides = preferredSide < 0 and { -1, 1 } or { 1, -1 }
+                    for _, side in ipairs(sides) do
+                        local launchNode, launchX, launchY = findPadLaunchNode(sim, pad, state.distMap, side, p)
+                        if launchNode then
+                            for _, policy in ipairs({ 0, -1, 1 }) do
+                                local landing = predictBounceLanding(sim, pad, launchX, launchY, policy, p, mv, angleDeg)
+                                if landing and not visited[landing.id]
+                                   and not (state.distMap[landing.id] and state.distMap[landing.id] < math.huge) then
+                                    local newDist = nav:computeDistancesFrom(landing.id, mv)
+                                    local steps = {}
+                                    for i, st in ipairs(state.steps) do steps[i] = st end
+                                    steps[#steps + 1] = {
+                                        pad = pad,
+                                        trigger = triggerInfo,
+                                        landing = landing,
+                                        launchX = launchX,
+                                        launchY = launchY,
+                                        side = side,
+                                        steerDir = policy,
+                                    }
+                                    visited[landing.id] = true
+                                    queue[#queue + 1] = {
+                                        landingId = landing.id,
+                                        distMap = newDist,
+                                        channels = nextChannels,
+                                        steps = steps,
+                                    }
+                                    if targetReachableFromArea(sim, newDist, mv, tx, ty, maxGoalDist) then
+                                        return steps
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function hazardAhead(sim, player, dir)
     if dir == 0 then
         return false
@@ -78,11 +341,19 @@ function Bot.new(sim)
     self.clearEnemy = nil
     self.clearMission = nil
     self.gateCheckTimer = 0
+    self.bounceCheckTimer = 0
+    self.bouncePlan = nil
+    self.bounceStep = nil
+    self.bouncePhase = nil
+    self.bounceMissionKind = nil
+    self.bounceAirFrames = 0
+    self.bounceBarkWait = 0
+    self.bounceBarkHold = 0
     self.log = {}
     return self
 end
 
-local function movementIdOf(player)
+movementIdOf = function(player)
     return player and player.movement and player.movement.id or "walk_jump"
 end
 
@@ -741,6 +1012,232 @@ function Bot:runStrategy(dt, intent, task)
     return intent
 end
 
+function Bot:clearBouncePlan()
+    self.bouncePlan = nil
+    self.bounceStep = nil
+    self.bouncePhase = nil
+    self.bounceMissionKind = nil
+    self.bounceAirFrames = 0
+    self.bounceBarkWait = 0
+    self.bounceBarkHold = 0
+end
+
+function Bot:runBouncePlan(dt, mission)
+    local sim = self.sim
+    local p = sim.player
+    local hz = sim.hazards
+    local steps = self.bouncePlan
+    local idx = self.bounceStep or 1
+    local step = steps and steps[idx]
+    if not step then
+        self:clearBouncePlan()
+        return nil
+    end
+    local intent = {
+        moveX = 0,
+        moveY = 0,
+        jumpPressed = false,
+        jumpHeld = false,
+        attackPressed = false,
+        aimX = p.x + p.facing * 40,
+        aimY = p.y,
+        barkHeld = false,
+        interact = false,
+        lurePressed = false,
+    }
+    -- Opportunistic fire keeps the carrier honest while crossing platforms.
+    local function fireAtThreat()
+        if p.attack.id ~= "ranged" or p.attackCooldown > 0 then
+            return
+        end
+        local best, bestD = nil, math.huge
+        for _, e in ipairs(sim.enemies) do
+            if e.alive and not e.captured then
+                local d = dist(p.x, p.y, e.x, e.y)
+                if d <= 520 and d < bestD
+                   and Collision.hasLineOfSight(sim.tilemap, p.x, p.y, e.x, e.y) then
+                    best, bestD = e, d
+                end
+            end
+        end
+        if best then
+            local t = bestD / math.max(1, p.attack.projectileSpeed or 520)
+            local ax = best.x + (best.vx or 0) * t
+            local ay = best.y + (best.vy or 0) * t
+            if (not best.onGround) and best.movement and not best.movement.canFly then
+                ay = ay + 0.5 * BOUNCE_GRAVITY * t * t
+            end
+            intent.aimX, intent.aimY = ax, ay
+            intent.attackPressed = true
+        end
+    end
+
+    self.bouncePhase = self.bouncePhase or "trigger"
+
+    if self.bouncePhase == "toPad" then
+        local pad = step.pad
+        if not p.onGround and p.y <= step.launchY + 6
+           and math.abs(p.x - pad.x) <= pad.w * 0.5 + p.halfW + 24 then
+            self.bouncePhase = "air"
+            self.bounceAirFrames = 0
+        elseif not p.onGround and p.vy > 120 and p.y > step.launchY + 40 then
+            -- knocked / fell off during setup; recover by replanning after landing
+            self:clearBouncePlan()
+            self.bounceCheckTimer = 0.15
+            return nil
+        end
+    end
+
+    if self.bouncePhase == "air" then
+        self.bounceAirFrames = (self.bounceAirFrames or 0) + 1
+        intent.moveX = step.steerDir or 0
+        if p.onGround and math.abs(p.vy or 0) < 60 and self.bounceAirFrames > 4 then
+            local landingY = step.landing.y + 1
+            if math.abs(p.y - landingY) > 80 then
+                self:clearBouncePlan()
+                self.bounceCheckTimer = 0.15
+                return nil
+            end
+            if idx >= #steps then
+                self:clearBouncePlan()
+                self.bounceCheckTimer = 0.1
+                return nil
+            end
+            self.bounceStep = idx + 1
+            self.bouncePhase = "trigger"
+            self.bounceAirFrames = 0
+            self.bounceBarkWait = 0
+            self.bounceBarkHold = 0
+            return intent
+        end
+        fireAtThreat()
+        return intent
+    end
+
+    if self.bouncePhase == "trigger" then
+        local trig = step.trigger
+        local channel = step.pad.channel
+        if not trig or channel == "" or hz.channelOn[channel] == true then
+            self.bouncePhase = "toPad"
+        else
+            local h = trig.hazard
+            if h.kind == "lever" then
+                local lev = hz:findNearbyLever(p)
+                if lev and lev.channel == channel then
+                    intent.moveX = 0
+                    intent.interact = true
+                else
+                    self:walkStraight(intent, h.x, dt)
+                end
+            elseif h.kind == "echo_sensor" then
+                if self.bounceBarkWait > 0 then
+                    self.bounceBarkWait = math.max(0, self.bounceBarkWait - dt)
+                    intent.moveX = 0
+                elseif self.bounceBarkHold > 0 then
+                    self.bounceBarkHold = self.bounceBarkHold - dt
+                    intent.moveX = 0
+                    if self.bounceBarkHold <= 0 then
+                        self.bounceBarkWait = 0.8
+                    else
+                        intent.barkHeld = true
+                    end
+                elseif dist(p.x, p.y, h.x, h.y) <= 140 then
+                    intent.moveX = 0
+                    self.bounceBarkHold = 0.05
+                    intent.barkHeld = true
+                else
+                    self:walkStraight(intent, trig.node.x, dt)
+                end
+            elseif h.kind == "attack_switch" then
+                local d = dist(p.x, p.y, h.x, h.y)
+                local los = Collision.hasLineOfSight(sim.tilemap, p.x, p.y, h.x, h.y)
+                if los and d <= 460 then
+                    intent.moveX = 0
+                    intent.aimX, intent.aimY = h.x, h.y
+                    local inFlight = false
+                    for _, proj in ipairs(sim.combat.projectiles) do
+                        if proj.alive and proj.team == p.team then
+                            inFlight = true
+                            break
+                        end
+                    end
+                    if p.attackCooldown <= 0 and not inFlight then
+                        intent.attackPressed = true
+                    end
+                else
+                    self:walkStraight(intent, trig.node.x, dt)
+                end
+            end
+            return intent
+        end
+    end
+
+    if self.bouncePhase == "toPad" then
+        local pad = step.pad
+        local channel = pad.channel
+        -- Wait for a redirected pad to finish rotating before stepping on it.
+        if channel ~= "" and hz.channelOn[channel] == true
+           and pad.curAngle and pad.redirectAngle
+           and math.abs(((pad.curAngle - pad.redirectAngle + 180) % 360) - 180) > 12 then
+            intent.moveX = 0
+            return intent
+        end
+        self:walkStraight(intent, pad.x, dt)
+        fireAtThreat()
+        return intent
+    end
+
+    return nil
+end
+
+function Bot:updateBounceControl(dt, mission)
+    local sim = self.sim
+    local p = sim.player
+    if self.bouncePlan then
+        return self:runBouncePlan(dt, mission)
+    end
+    self.bounceCheckTimer = (self.bounceCheckTimer or 0) - dt
+    if self.bounceCheckTimer > 0 then
+        return nil
+    end
+    self.bounceCheckTimer = 0.25
+    if not p.onGround or mission.airborne or mission.kind == "device" then
+        return nil
+    end
+    if blockedByGate(sim) then
+        return nil
+    end
+    local hasBounce = false
+    for _, h in ipairs(sim.hazards.list) do
+        if h.kind == "bounce" then
+            hasBounce = true
+            break
+        end
+    end
+    if not hasBounce then
+        return nil
+    end
+    local _, _, ok, directReachable = playerPathTo(sim, mission.x, mission.y, mission.maxGoalDist)
+    if ok or directReachable then
+        return nil
+    end
+    local plan = buildBouncePlan(sim, mission.x, mission.y, mission.maxGoalDist or 140)
+    if plan and #plan > 0 then
+        self.bouncePlan = plan
+        self.bounceStep = 1
+        self.bouncePhase = "trigger"
+        self.bounceMissionKind = mission.kind
+        self.bounceAirFrames = 0
+        self.bounceBarkWait = 0
+        self.bounceBarkHold = 0
+        self.pathMode = false
+        local first = plan[1]
+        self.log[#self.log + 1] = string.format("%.2fs bounce route hops=%d first pad %.0f,%.0f -> landing %.0f,%.0f steer=%d",
+            sim.elapsed, #plan, first.pad.x, first.pad.y, first.landing.x, first.landing.y, first.steerDir or 0)
+    end
+    return nil
+end
+
 function Bot:update(dt)
     local sim = self.sim
     local p = sim.player
@@ -854,6 +1351,19 @@ function Bot:update(dt)
     end
     if self.device then
         mission = { kind = "device", x = self.device.x, y = self.device.y }
+    end
+
+    if self.bouncePlan and (not mission or mission.kind == "device"
+       or (self.bounceMissionKind and mission.kind ~= self.bounceMissionKind)) then
+        self:clearBouncePlan()
+    end
+    if not self.device and mission and mission.kind ~= "device" then
+        local bounceIntent = self:updateBounceControl(dt, mission)
+        if bounceIntent then
+            self.lastMissionKind = "bounce"
+            self.lastFocus = nil
+            return bounceIntent
+        end
     end
 
     -- Combat focus selection. A human clears nearby enemies before picking up

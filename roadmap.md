@@ -12,8 +12,9 @@
 - Post guards (`anchored` flag) that hold their patrol position until lured or bark-scared away.
 - Built-in strategic levels: Bait and Weight, Heel, Off the Post, Fetch and Run, Bone Bait, Echo Snare.
 - Branching escape level: Forked Yard (decoy lure on the ground route or sight-sentry catwalk climb above).
+- No-jump traversal showcase: Spring Circuit (three lever-armed bounce pads form a climb-and-return circuit with midair steering).
 - Headless tests for lure, net/plate latching, guard resistance, serialization, and intended-solution captures.
-- Autoplayer strategy support for luring guards onto netted plates, bark-pushing guards, the lever-armed escape net, two-channel plate/separately-armed-net locks (STEAL bone-bait and echo-sensor bark snare), and decoy lure throws while carrying the bone.
+- Autoplayer strategy support for luring guards onto netted plates, bark-pushing guards, the lever-armed escape net, two-channel plate/separately-armed-net locks (STEAL bone-bait and echo-sensor bark snare), decoy lure throws while carrying the bone, and multi-hop bounce-pad route planning with predicted landings and midair steering (including a no-jump player).
 
 ## Next
 - Playtest the four strategic levels by hand and tune guard health, lure lifetime/range, and net sizes.

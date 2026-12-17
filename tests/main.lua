@@ -1292,6 +1292,7 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_fetch_and_run = { "A" }, -- lever opens the gate and arms the escape net
         strategy_bone_bait = { "B" }, -- lever arms the two-channel catch net
         strategy_echo_snare = { "B" }, -- bark ring latches the echo sensor that arms the net
+        traversal_spring_circuit = { "A", "B", "C" }, -- all three spring levers must be latched
     }
     local expectedActive = {
         strategy_bait_and_weight = { "A" },
