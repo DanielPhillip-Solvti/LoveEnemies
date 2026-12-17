@@ -1,7 +1,30 @@
-- particle effects
-- sound effects
-- powerups
-- spritesheet animations
+# Roadmap
 
-bone heist game,
-some enemies hide, protect, some throw, some evade
+## Current design direction
+- Bone heist platformer: recover the stolen bone and carry it to the doghouse.
+- Strategic levels make enemy position the lock: herd with bark, goad with a squeak toy, catch with a net.
+- Tough guards make fighting slow and unreliable without banning combat.
+
+## Implemented
+- Squeak-toy lure (`G`) with `INVESTIGATE` AI, limited uses, cooldown, and expiry.
+- Catch-net channel device: holds enemies while active, keeps them weighing pressure plates, releases when off, and drops a captured carrier's bone.
+- Sturdy guard profile (`guard` flag) with high health and reduced attack damage/knockback; bark and lures still move guards.
+- Post guards (`anchored` flag) that hold their patrol position until lured or bark-scared away.
+- Built-in strategic levels: Bait and Weight, Heel, Off the Post, Fetch and Run.
+- Headless tests for lure, net/plate latching, guard resistance, serialization, and intended-solution captures.
+- Autoplayer strategy support for luring guards onto netted plates, bark-pushing guards, and the lever-armed escape net.
+
+## Next
+- Playtest the four strategic levels by hand and tune guard health, lure lifetime/range, and net sizes.
+- Surface lure/guard settings more clearly in the editor UI (values currently round-trip through level data; net geometry/channel are editable).
+- Add new puzzle topologies only after the first four prove fun; extend autoplayer checks for each.
+
+## Later presentation
+- Particle effects
+- Sound effects
+- Spritesheet animations
+
+## Excluded from the current direction
+- Power-ups, Mario-style boxes, and temporary ability unlocks
+- Mayhem/Notoriety meters and prop-chain physics
+- Alternate genres, modes, and boss campaigns

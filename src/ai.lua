@@ -63,6 +63,8 @@ function AI.new(enemy, navgraph, patrol)
     self.stealCooldown = 0
     self.echoFleeTimer = 0
     self.threats = nil
+    self.investigateLureId = nil
+    self.lureRef = nil
     -- Traversal failure tracking so a broken wall-jump / jump isn't retried forever
     self.clock = 0
     self.avoidEdges = {}
@@ -219,9 +221,50 @@ function AI:setCarrier(flag)
     end
 end
 
+function AI:beginInvestigate(lure)
+    self.investigateLureId = lure.id
+    self.lureRef = lure
+    self.state = "INVESTIGATE"
+    self.stateTimer = 0
+    self.repathTimer = 0
+    self.path = nil
+    self.pathIndex = 2
+    self.vantageNode = nil
+    self.evadeNode = nil
+    self.goalNode = nil
+    self.progressKey = nil
+    self.progressDist = nil
+    self.progressTimer = 0
+end
+
+function AI:endInvestigate()
+    if not self.investigateLureId then
+        return
+    end
+    self.investigateLureId = nil
+    self.lureRef = nil
+    self.path = nil
+    self.pathIndex = 2
+    self.repathTimer = 0
+    self.stateTimer = 0
+    self.decisionTimer = 0
+    self.goalNode = nil
+    self.progressKey = nil
+    self.progressDist = nil
+    self.progressTimer = 0
+    if self.state == "INVESTIGATE" then
+        if self.patrol then
+            self.state = self.engaged and "CHASE" or "PATROL"
+        else
+            self.state = "CHASE"
+        end
+    end
+end
+
 -- Being attacked immediately aggravates the enemy for the aggro cooldown,
 -- overriding patrol bounds and distance-based disengagement.
 function AI:provoke()
+    self:endInvestigate()
     if not self.patrol then
         return
     end
@@ -295,6 +338,21 @@ function AI:chooseState(player, threat, allEnemies, objective)
         self.stateTimer = 0
         self.repathTimer = 0
         self.path = nil
+    end
+
+    if self.anchored then
+        self.engaged = false
+        local desired = self:isInPatrolArea(e.x, e.y, 12) and "PATROL" or "RETURN"
+        if self.state ~= desired then
+            self.state = desired
+            self.stateTimer = 0
+            self.repathTimer = 0
+            self.vantageNode = nil
+            self.evadeNode = nil
+            self.patrolTarget = nil
+            self.path = nil
+        end
+        return
     end
 
     -- --- Patrol / engagement acquisition with hysteresis + leash ---
@@ -432,6 +490,7 @@ end
 -- Bark echo hit: break off stealing, then visibly flee the shockwave for a while.
 function AI:reactToEcho(duration)
     duration = duration or 1.2
+    self:endInvestigate()
     self:interruptSteal(duration)
     self.echoFleeTimer = math.max(self.echoFleeTimer or 0, duration)
     self.repathTimer = 0
@@ -506,6 +565,27 @@ function AI:recomputePath(player, allEnemies, objective)
     self.vantageNode = nil
     self.evadeNode = nil
     self.goalNode = nil
+
+    if self.state == "INVESTIGATE" then
+        local lure = self.lureRef
+        if lure and lure.active then
+            local goalNode = self.navgraph:findNearestNode(lure.x, lure.y, mvId, mvId ~= "fly")
+            if goalNode then
+                local path = self.navgraph:findPath(startNode.id, goalNode.id, mvId, avoid)
+                if not path then
+                    local appNode, appPath = self.navgraph:findBestApproachNode(startNode.id, lure.x, lure.y, mvId, avoid)
+                    goalNode = appNode
+                    path = appPath
+                end
+                self.goalNode = goalNode
+                self.path = path
+                self.pathIndex = 2
+                return
+            end
+        end
+        self.path = nil
+        return
+    end
 
     if self.state == "PATROL" or self.state == "RETURN" then
         self:recomputePatrolPath(startNode, mvId, avoid)
@@ -757,7 +837,7 @@ function AI:stepPathFollowing(intent, tilemap)
     return true
 end
 
-function AI:update(dt, player, allEnemies, tilemap, combat, objective, threats)
+function AI:update(dt, player, allEnemies, tilemap, combat, objective, threats, lure)
     local e = self.enemy
     self.threats = threats
     local intent = {
@@ -791,7 +871,20 @@ function AI:update(dt, player, allEnemies, tilemap, combat, objective, threats)
     self.hasLOS = Collision.hasLineOfSight(tilemap, e.x, e.y, player.x, player.y)
     local threat = self:detectIncomingProjectile(combat)
 
-    if self.decisionTimer <= 0 or threat ~= nil then
+    local lureActive = lure and lure.active and not lure.flying
+    if lureActive and not self.carrier then
+        local notice = lure:getNoticeRadius()
+        if self.investigateLureId ~= lure.id and dist(e.x, e.y, lure.x, lure.y) <= notice then
+            self:beginInvestigate(lure)
+        elseif self.investigateLureId == lure.id then
+            self.lureRef = lure
+        end
+    end
+    if self.investigateLureId and (not lureActive or lure.id ~= self.investigateLureId) then
+        self:endInvestigate()
+    end
+
+    if not self.investigateLureId and (self.decisionTimer <= 0 or threat ~= nil) then
         self.decisionTimer = 0.18
         self:chooseState(player, threat, allEnemies, objective)
     end
@@ -806,7 +899,7 @@ function AI:update(dt, player, allEnemies, tilemap, combat, objective, threats)
     elseif self.repathTimer <= 0 or not self.path then
         if self.state == "STEAL" then
             self.repathTimer = 0.18
-        elseif self.state == "EVADE" or self.state == "KEEP_AWAY" then
+        elseif self.state == "EVADE" or self.state == "KEEP_AWAY" or self.state == "INVESTIGATE" then
             self.repathTimer = 0.22
         else
             self.repathTimer = 0.30
@@ -925,8 +1018,24 @@ function AI:update(dt, player, allEnemies, tilemap, combat, objective, threats)
         end
     else
         local ok = self:stepPathFollowing(intent, tilemap)
-        if (not ok or not self.path) and (self.state == "EVADE" or self.state == "KEEP_AWAY" or self.state == "STEAL") then
-            if self.state == "STEAL" and bone then
+        if (not ok or not self.path) and (self.state == "EVADE" or self.state == "KEEP_AWAY" or self.state == "STEAL" or self.state == "INVESTIGATE") then
+            if self.state == "INVESTIGATE" and self.lureRef then
+                local lx = self.lureRef.x - e.x
+                local ly = self.lureRef.y - e.y
+                if mv.canFly then
+                    local len = math.max(1, math.sqrt(lx * lx + ly * ly))
+                    intent.moveX = lx / len
+                    intent.moveY = ly / len
+                else
+                    if math.abs(lx) > 3 then
+                        intent.moveX = (lx > 0) and 1 or -1
+                    end
+                    if ly < -26 and mv.canJump and (e.onGround or e.coyoteTimer > 0) then
+                        intent.jumpPressed = true
+                        intent.jumpHeld = true
+                    end
+                end
+            elseif self.state == "STEAL" and bone then
                 -- Fallback direct chase toward the loose bone
                 local dx = bone.x - e.x
                 local dy = bone.y - e.y
@@ -993,7 +1102,7 @@ function AI:update(dt, player, allEnemies, tilemap, combat, objective, threats)
     end
 
     -- Combat aiming & attack execution (carriers flee, stealers chase the bone)
-    if self.state ~= "KEEP_AWAY" and self.state ~= "STEAL" then
+    if self.state ~= "KEEP_AWAY" and self.state ~= "STEAL" and self.state ~= "INVESTIGATE" then
         if atk.id == "ranged" then
             -- Runtime velocity lead prediction
             local leadT = clamp(dToPlayer / atk.projectileSpeed * 0.65, 0, 0.45)
@@ -1056,6 +1165,8 @@ function AI:drawDebug(player)
             love.graphics.setColor(1.0, 0.55, 0.85, 0.9)
         elseif self.state == "STEAL" then
             love.graphics.setColor(1.0, 0.80, 0.45, 0.9)
+        elseif self.state == "INVESTIGATE" then
+            love.graphics.setColor(1.0, 0.58, 0.86, 0.9)
         else
             love.graphics.setColor(1.0, 0.88, 0.28, 0.85)
         end

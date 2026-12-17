@@ -189,6 +189,15 @@ function Hazards.normalizeConfig(cfg, worldW, worldH)
             damage = clamp(numberOr(cfg.damage, 20), 0, 200),
             channel = normalizeChannel(cfg.channel, ""),
         }
+    elseif cfg.kind == "net" then
+        return {
+            kind = "net",
+            x = clamp(numberOr(cfg.x, worldW * 0.5), 0, worldW),
+            y = clamp(numberOr(cfg.y, worldH * 0.5), 0, worldH),
+            w = clamp(numberOr(cfg.w, 80), 24, 512),
+            h = clamp(numberOr(cfg.h, 64), 24, 256),
+            channel = normalizeChannel(cfg.channel, "A"),
+        }
     elseif cfg.kind == "gate" then
         return {
             kind = "gate",
@@ -329,6 +338,8 @@ function Hazards:setConfigs(configs)
             if norm.kind == "water" then
                 norm.samples = self:buildSamples(norm)
                 norm.inside = {}
+            elseif norm.kind == "net" then
+                norm.held = {}
             end
             norm.id = #self.list + 1
             self.list[#self.list + 1] = norm
@@ -344,7 +355,7 @@ function Hazards:setConfigs(configs)
 end
 
 function Hazards:isActuator(kind)
-    return kind == "bounce" or kind == "spike" or kind == "gate"
+    return kind == "bounce" or kind == "spike" or kind == "gate" or kind == "net"
 end
 
 function Hazards:getChannelActive(h)
@@ -394,6 +405,22 @@ function Hazards:refreshChannels()
             if h.open ~= desiredOpen then
                 h.open = desiredOpen
                 self.geometryChanged = true
+            end
+        end
+    end
+    for _, h in ipairs(self.list) do
+        if h.kind == "net" then
+            local active = (h.channel ~= "") and (nextOn[h.channel] == true)
+            if not active and h.held then
+                for id, actor in pairs(h.held) do
+                    if actor.capturedNet == h.id then
+                        actor.captured = false
+                        actor.capturedNet = nil
+                        actor.vx = 0
+                        actor.vy = 0
+                    end
+                    h.held[id] = nil
+                end
             end
         end
     end
@@ -542,6 +569,17 @@ function Hazards:reset()
     self.pulseTimer = {}
     self.channelOn = {}
     self.lastActors = nil
+    for _, h in ipairs(self.list) do
+        if h.kind == "net" and h.held then
+            for _, actor in pairs(h.held) do
+                if actor.capturedNet == h.id then
+                    actor.captured = false
+                    actor.capturedNet = nil
+                end
+            end
+            h.held = {}
+        end
+    end
     for _, ch in ipairs(Hazards.CHANNELS) do
         self.channelOn[ch] = false
         self.pulseTimer[ch] = 0
@@ -563,6 +601,8 @@ function Hazards:reset()
             h.open = false
         elseif h.kind == "plate" then
             h.pressed = false
+        elseif h.kind == "net" then
+            h.held = {}
         elseif h.kind == "lever" then
             h.latchedVisual = false
         end
@@ -701,6 +741,34 @@ function Hazards:applyAttackContacts(combat)
     end
 end
 
+function Hazards:captureNets(actors)
+    for _, h in ipairs(self.list) do
+        if h.kind == "net" and self:getChannelActive(h) then
+            local x0, y0, x1, y1 = self:rectOf(h, 1)
+            h.held = h.held or {}
+            for _, a in ipairs(actors) do
+                if a.alive and a.team == "enemy" and not a.capturedNet
+                   and (a.x + a.halfW) > x0 and (a.x - a.halfW) < x1
+                   and (a.y + a.halfH) > y0 and (a.y - a.halfH) < y1 then
+                    a.captured = true
+                    a.capturedNet = h.id
+                    a.vx = 0
+                    a.vy = 0
+                    a.onGround = false
+                    a.coyoteTimer = 0
+                    a.standingPlatform = nil
+                    a.standingOnOneWay = false
+                    h.held[a.id] = a
+                    h.flash = 0.35
+                    if a.onDamaged then
+                        a.onDamaged(a, 0, 0, 0, 0)
+                    end
+                end
+            end
+        end
+    end
+end
+
 function Hazards:applyContacts(actors, combat)
     actors = actors or {}
     self.lastActors = actors
@@ -731,6 +799,7 @@ function Hazards:applyContacts(actors, combat)
     end
     self.plateAny = plateAny
     self:refreshChannels()
+    self:captureNets(actors)
 
     self:applyAttackContacts(combat)
 
@@ -752,7 +821,7 @@ function Hazards:applyContacts(actors, combat)
             end
             if not harmlessSpike then
                 for _, a in ipairs(actors) do
-                    if a.alive then
+                    if a.alive and not a.captured then
                         local overlaps = (a.x + a.halfW) > x0 and (a.x - a.halfW) < x1
                             and (a.y + a.halfH) > y0 and (a.y - a.halfH) < y1
                         if overlaps then
@@ -887,6 +956,11 @@ function Hazards:toConfigs()
             out[i] = {
                 kind = "gate", x = h.x, y = h.y, w = h.w, h = h.h,
                 channel = h.channel, invert = h.invert == true,
+            }
+        elseif h.kind == "net" then
+            out[i] = {
+                kind = "net", x = h.x, y = h.y, w = h.w, h = h.h,
+                channel = h.channel,
             }
         else
             local cfg = {
@@ -1124,6 +1198,40 @@ local function drawAttackSwitch(h)
     drawChannelBadge(h, h.x, h.y - r - 9, active)
 end
 
+local function drawNet(h, selfRef)
+    local x0 = h.x - h.w * 0.5
+    local y0 = h.y - h.h * 0.5
+    local active = selfRef:getChannelActive(h)
+    local c = channelColor(h)
+    local held = 0
+    if h.held then
+        for _ in pairs(h.held) do held = held + 1 end
+    end
+    love.graphics.setColor(0.12, 0.14, 0.19, active and 0.55 or 0.28)
+    love.graphics.rectangle("fill", x0, y0, h.w, h.h)
+    love.graphics.setColor(c[1], c[2], c[3], active and 1.0 or 0.5)
+    love.graphics.setLineWidth(active and 2 or 1)
+    love.graphics.rectangle("line", x0 + 0.5, y0 + 0.5, h.w - 1, h.h - 1)
+    local step = 12
+    for gx = x0 + step, x0 + h.w - 2, step do
+        love.graphics.setColor(c[1], c[2], c[3], active and 0.75 or 0.3)
+        love.graphics.line(gx, y0 + 2, gx, y0 + h.h - 2)
+    end
+    for gy = y0 + step, y0 + h.h - 2, step do
+        love.graphics.setColor(c[1], c[2], c[3], active and 0.75 or 0.3)
+        love.graphics.line(x0 + 2, gy, x0 + h.w - 2, gy)
+    end
+    if held > 0 then
+        local pulse = 0.55 + 0.35 * math.sin((h.flash or 0) * 16 + love.timer.getTime() * 7)
+        love.graphics.setColor(1.0, 0.92, 0.55, pulse)
+        love.graphics.setLineWidth(2)
+        love.graphics.rectangle("line", x0 - 2, y0 - 2, h.w + 4, h.h + 4)
+        love.graphics.setLineWidth(1)
+    end
+    love.graphics.setLineWidth(1)
+    drawChannelBadge(h, x0 + 8, y0 - 8, active)
+end
+
 function Hazards:drawWater(h)
     local smooth = smoothSampleFlat(h.samples)
     if #smooth < 4 then
@@ -1165,6 +1273,8 @@ function Hazards:draw()
             drawSpike(h, self)
         elseif h.kind == "gate" then
             drawGate(h, h.open == true, h.flash, self:getChannelActive(h))
+        elseif h.kind == "net" then
+            drawNet(h, self)
         elseif h.kind == "lever" then
             drawLever(h)
         elseif h.kind == "plate" then

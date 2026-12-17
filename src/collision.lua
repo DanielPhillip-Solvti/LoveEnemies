@@ -324,7 +324,16 @@ function Collision.resolveActorOverlaps(actors, tilemap)
 
                             local pushA = 0.5
                             local pushB = 0.5
-                            if a.onGround and not b.onGround then
+                            if a.captured and b.captured then
+                                pushA = 0
+                                pushB = 0
+                            elseif a.captured then
+                                pushA = 0
+                                pushB = 1
+                            elseif b.captured then
+                                pushA = 1
+                                pushB = 0
+                            elseif a.onGround and not b.onGround then
                                 pushA = 0.2
                                 pushB = 0.8
                             elseif b.onGround and not a.onGround then

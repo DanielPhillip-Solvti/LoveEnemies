@@ -740,4 +740,241 @@ return {
             }
         },
 
+    {
+            id = "strategy_bait_and_weight",
+            name = "Strategy · Bait and Weight",
+            data = {
+                playerSpawn = {
+                    archetype = "walk_jump_ranged",
+                    tx = 4,
+                    ty = 13,
+                    stats = {
+                        maxHp = 220,
+                        moveSpeed = 270,
+                        damage = 22,
+                        cooldown = 0.42
+                    }
+                },
+                enemySpawns = {
+                    { archetype = "walk_melee", tx = 16, ty = 13, guard = true, anchored = true, stats = { maxHp = 900, moveSpeed = 190, damage = 12, cooldown = 0.8 }, patrol = { tx1 = 16, ty1 = 13, tx2 = 16, ty2 = 13, aggro = 220, aggroCooldown = 8 } },
+                    { archetype = "walk_melee", tx = 38, ty = 13, stats = { maxHp = 75, moveSpeed = 175, damage = 12, cooldown = 0.7 } },
+                },
+                tileLayout = {
+                    "############################################",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "############################################"
+                },
+                platforms = {},
+                hazards = {
+                    { kind = "net", x = 304, y = 380, w = 80, h = 80, channel = "A" },
+                    { kind = "plate", x = 304, y = 410, w = 64, h = 12, channel = "A" },
+                    { kind = "gate", x = 912, y = 368, w = 32, h = 96, channel = "A" }
+                },
+                decor = {},
+                objective = {
+                    enabled = true,
+                    carrierIndex = 2,
+                    doghouse = {
+                        tx = 2,
+                        ty = 13
+                    }
+                },
+                lure = {
+                    enabled = true,
+                    uses = 3,
+                    cooldown = 0.8,
+                    lifetime = 7,
+                    range = 520,
+                    noticeRadius = 620,
+                    flightSpeed = 760
+                }
+            }
+        },
+    {
+            id = "strategy_heel",
+            name = "Strategy · Heel",
+            data = {
+                playerSpawn = {
+                    archetype = "walk_jump_ranged",
+                    tx = 4,
+                    ty = 13,
+                    stats = {
+                        maxHp = 220,
+                        moveSpeed = 270,
+                        damage = 22,
+                        cooldown = 0.42
+                    }
+                },
+                enemySpawns = {
+                    { archetype = "walk_melee", tx = 17, ty = 13, guard = true, anchored = true, stats = { maxHp = 900, moveSpeed = 165, damage = 10, cooldown = 0.8 }, patrol = { tx1 = 17, ty1 = 13, tx2 = 17, ty2 = 13, aggro = 140, aggroCooldown = 8 } },
+                    { archetype = "walk_melee", tx = 38, ty = 13, stats = { maxHp = 75, moveSpeed = 175, damage = 12, cooldown = 0.7 } },
+                },
+                tileLayout = {
+                    "############################################",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "#..........................................#",
+                    "############################################"
+                },
+                platforms = {},
+                hazards = {
+                    { kind = "net", x = 368, y = 380, w = 80, h = 80, channel = "A" },
+                    { kind = "plate", x = 368, y = 410, w = 64, h = 12, channel = "A" },
+                    { kind = "gate", x = 912, y = 368, w = 32, h = 96, channel = "A" }
+                },
+                decor = {},
+                objective = {
+                    enabled = true,
+                    carrierIndex = 2,
+                    doghouse = {
+                        tx = 2,
+                        ty = 13
+                    }
+                }
+            }
+        },
+    {
+            id = "strategy_off_the_post",
+            name = "Strategy · Off the Post",
+            data = {
+                playerSpawn = {
+                    archetype = "walk_jump_ranged",
+                    tx = 4,
+                    ty = 13,
+                    stats = {
+                        maxHp = 220,
+                        moveSpeed = 270,
+                        damage = 22,
+                        cooldown = 0.42
+                    }
+                },
+                enemySpawns = {
+                    { archetype = "walk_melee", tx = 20, ty = 13, guard = true, anchored = true, stats = { maxHp = 900, moveSpeed = 190, damage = 10, cooldown = 0.8 }, patrol = { tx1 = 20, ty1 = 13, tx2 = 20, ty2 = 13, aggro = 120, aggroCooldown = 8 } },
+                    { archetype = "walk_melee", tx = 53, ty = 13, stats = { maxHp = 75, moveSpeed = 175, damage = 12, cooldown = 0.7 } },
+                },
+                tileLayout = {
+                    "########################################################",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "########################################################"
+                },
+                platforms = {},
+                hazards = {
+                    { kind = "net", x = 752, y = 380, w = 80, h = 80, channel = "B" },
+                    { kind = "lever", x = 144, y = 398, w = 28, h = 36, channel = "B" },
+                    { kind = "plate", x = 624, y = 410, w = 64, h = 12, channel = "A" },
+                    { kind = "gate", x = 1520, y = 368, w = 32, h = 96, channel = "A", invert = true }
+                },
+                decor = {},
+                objective = {
+                    enabled = true,
+                    carrierIndex = 2,
+                    doghouse = {
+                        tx = 2,
+                        ty = 13
+                    }
+                },
+                lure = {
+                    enabled = true,
+                    uses = 2,
+                    cooldown = 0.6,
+                    lifetime = 2.8,
+                    range = 480,
+                    noticeRadius = 700,
+                    flightSpeed = 800
+                }
+            }
+        },
+    {
+            id = "strategy_fetch_and_run",
+            name = "Strategy · Fetch and Run",
+            data = {
+                playerSpawn = {
+                    archetype = "walk_jump_ranged",
+                    tx = 4,
+                    ty = 13,
+                    stats = {
+                        maxHp = 220,
+                        moveSpeed = 270,
+                        damage = 22,
+                        cooldown = 0.42
+                    }
+                },
+                enemySpawns = {
+                    { archetype = "walk_jump_melee", tx = 37, ty = 13, guard = true, stats = { maxHp = 900, moveSpeed = 285, damage = 6, cooldown = 1.2 }, patrol = { tx1 = 37, ty1 = 13, tx2 = 37, ty2 = 13, aggro = 700, aggroCooldown = 8 } },
+                    { archetype = "walk_jump_melee", tx = 39, ty = 13, guard = true, stats = { maxHp = 900, moveSpeed = 285, damage = 6, cooldown = 1.2 }, patrol = { tx1 = 39, ty1 = 13, tx2 = 39, ty2 = 13, aggro = 700, aggroCooldown = 8 } },
+                    { archetype = "walk_melee", tx = 44, ty = 13, stats = { maxHp = 80, moveSpeed = 175, damage = 10, cooldown = 0.8 } },
+                },
+                tileLayout = {
+                    "################################################",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "#..............................................#",
+                    "################################################"
+                },
+                platforms = {},
+                hazards = {
+                    { kind = "lever", x = 208, y = 398, w = 28, h = 36, channel = "A" },
+                    { kind = "gate", x = 368, y = 368, w = 32, h = 96, channel = "A" },
+                    { kind = "net", x = 528, y = 310, w = 160, h = 200, channel = "A" }
+                },
+                decor = {},
+                objective = {
+                    enabled = true,
+                    carrierIndex = 3,
+                    doghouse = {
+                        tx = 2,
+                        ty = 13
+                    }
+                },
+                lure = {
+                    enabled = true,
+                    uses = 2,
+                    cooldown = 0.9,
+                    lifetime = 3.5,
+                    range = 460,
+                    noticeRadius = 500,
+                    flightSpeed = 760
+                }
+            }
+        }
 }

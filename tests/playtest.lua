@@ -18,6 +18,9 @@ function Playtest.run(data, opts)
     local minHp = sim.player.hp
     local maxDevicesUsed = 0
     local devicesUsed = {}
+    local activeChannels = {}
+    local capturedSeen = {}
+    local captures = 0
 
     for frame = 1, frames do
         local intent = bot:update(dt)
@@ -30,6 +33,21 @@ function Playtest.run(data, opts)
                     maxDevicesUsed = maxDevicesUsed + 1
                     events[#events + 1] = string.format("%.2fs channel %s LATCHED", sim.time, ch)
                 end
+            end
+        end
+        if sim.hazards and sim.hazards.channelOn then
+            for _, ch in ipairs({ "A", "B", "C", "D" }) do
+                if sim.hazards.channelOn[ch] and not activeChannels[ch] then
+                    activeChannels[ch] = true
+                    events[#events + 1] = string.format("%.2fs channel %s ACTIVE", sim.time, ch)
+                end
+            end
+        end
+        for _, enemy in ipairs(sim.enemies) do
+            if enemy.captured and not capturedSeen[enemy.id] then
+                capturedSeen[enemy.id] = true
+                captures = captures + 1
+                events[#events + 1] = string.format("%.2fs enemy#%d CAPTURED", sim.time, enemy.id)
             end
         end
         if opts.trace and (frame % 60 == 0) then
@@ -76,6 +94,8 @@ function Playtest.run(data, opts)
         enemiesTotal = #sim.enemies,
         channelsUsed = maxDevicesUsed,
         latched = devicesUsed,
+        activeChannels = activeChannels,
+        captures = captures,
         events = events,
         log = bot.log,
         trace = opts.trace and true or nil,

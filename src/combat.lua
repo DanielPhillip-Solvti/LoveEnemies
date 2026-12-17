@@ -76,11 +76,20 @@ function Combat:spawnMeleeSwing(owner, aimX, aimY)
     }
 end
 
+Combat.GUARD_DAMAGE_MUL = 0.10
+Combat.GUARD_KNOCKBACK_MUL = 0.12
+
 function Combat.applyDamage(target, damage, dirX, dirY, knockback)
-    target.hp = math.max(0, target.hp - damage)
+    local dmg = damage or 0
+    local kb = knockback or 0
+    if target.guard then
+        dmg = dmg * Combat.GUARD_DAMAGE_MUL
+        kb = kb * Combat.GUARD_KNOCKBACK_MUL
+    end
+    target.hp = math.max(0, target.hp - dmg)
     target.hitFlashTimer = 0.12
-    target.vx = target.vx + dirX * knockback
-    target.vy = target.vy + dirY * knockback * 0.65 - 75
+    target.vx = target.vx + dirX * kb
+    target.vy = target.vy + dirY * kb * 0.65 - 75
     if target.hp <= 0 then
         target.alive = false
     elseif target.ai and target.ai.provoke then

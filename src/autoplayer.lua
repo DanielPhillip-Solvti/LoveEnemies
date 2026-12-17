@@ -379,6 +379,234 @@ function Bot:followPath(dt, path, targetX, targetY)
     return intent
 end
 
+
+local function rectsOverlap(a, b)
+    return (a.x - a.w * 0.5) < (b.x + b.w * 0.5)
+       and (a.x + a.w * 0.5) > (b.x - b.w * 0.5)
+       and (a.y - a.h * 0.5) < (b.y + b.h * 0.5)
+       and (a.y + a.h * 0.5) > (b.y - b.h * 0.5)
+end
+
+local function actorOverlapsHazard(actor, h, pad)
+    pad = pad or 1
+    return (actor.x + actor.halfW) > (h.x - h.w * 0.5 - pad)
+       and (actor.x - actor.halfW) < (h.x + h.w * 0.5 + pad)
+       and (actor.y + actor.halfH) > (h.y - h.h * 0.5 - pad)
+       and (actor.y - actor.halfH) < (h.y + h.h * 0.5 + pad)
+end
+
+local function findStrategy(sim)
+    local obj = sim.objective
+    local carrier = obj and obj.carrier or nil
+    for _, gate in ipairs(sim.hazards.list) do
+        if gate.kind == "gate" and not gate.open then
+            if not gate.invert then
+                local plate, net = nil, nil
+                for _, h in ipairs(sim.hazards.list) do
+                    if h.kind == "plate" and h.channel == gate.channel then
+                        plate = h
+                        break
+                    end
+                end
+                if plate then
+                    for _, h in ipairs(sim.hazards.list) do
+                        if h.kind == "net" and h.channel == gate.channel and rectsOverlap(h, plate) then
+                            net = h
+                            break
+                        end
+                    end
+                end
+                if plate and net then
+                    local guard, bestD = nil, math.huge
+                    for _, e in ipairs(sim.enemies) do
+                        if e.alive and not e.captured and e ~= carrier then
+                            local d = dist(e.x, e.y, plate.x, plate.y)
+                            if d < bestD then
+                                guard, bestD = e, d
+                            end
+                        end
+                    end
+                    if guard then
+                        return { kind = "plateCatch", gate = gate, plate = plate, net = net, guard = guard }
+                    end
+                end
+            else
+                local guard, plate = nil, nil
+                for _, h in ipairs(sim.hazards.list) do
+                    if h.kind == "plate" and h.channel == gate.channel then
+                        for _, e in ipairs(sim.enemies) do
+                            if e.alive and e ~= carrier and actorOverlapsHazard(e, h, 1) then
+                                guard, plate = e, h
+                                break
+                            end
+                        end
+                        if guard then break end
+                    end
+                end
+                if guard and plate then
+                    local net = nil
+                    for _, h in ipairs(sim.hazards.list) do
+                        if h.kind == "net" and h.channel ~= "" and h.channel ~= gate.channel
+                           and not rectsOverlap(h, plate) then
+                            net = h
+                            break
+                        end
+                    end
+                    if net then
+                        local lever = nil
+                        for _, h in ipairs(sim.hazards.list) do
+                            if h.kind == "lever" and h.channel == net.channel then
+                                lever = h
+                                break
+                            end
+                        end
+                        return {
+                            kind = "offPost", gate = gate, plate = plate,
+                            net = net, guard = guard, lever = lever,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function Bot:walkStraight(intent, targetX, dt, avoidX)
+    local sim = self.sim
+    local p = sim.player
+    local dx = (targetX or p.x) - p.x
+    intent.moveX = (math.abs(dx) > 8) and sign(dx) or 0
+    local probeX = p.x + intent.moveX * (p.halfW + 7)
+    local blocked = Collision.overlapsSolid(sim.tilemap, probeX, p.y, p.halfW * 0.55, p.halfH * 0.9)
+    if avoidX and intent.moveX ~= 0 and math.abs(avoidX - p.x) < 46 and math.abs(avoidX - targetX) > 24 then
+        blocked = true
+    end
+    if blocked and p.onGround then
+        intent.jumpPressed = true
+        intent.jumpHeld = true
+    end
+end
+
+function Bot:runStrategy(dt, intent, task)
+    local sim = self.sim
+    local p = sim.player
+    self.strategy = task
+    self.lastMissionKind = "strategy:" .. task.kind
+    self.lastFocus = task.guard
+    intent.attackPressed = false
+    intent.barkHeld = false
+    self.herdHold = self.herdHold or 0
+    self.herdBarkCooldown = self.herdBarkCooldown or 0
+    if self.herdBarkCooldown > 0 then
+        self.herdBarkCooldown = math.max(0, self.herdBarkCooldown - dt)
+    end
+    if self.herdHold > 0 then
+        self.herdHold = math.max(0, self.herdHold - dt)
+        intent.barkHeld = true
+        if self.herdHold <= 0 then
+            self.herdBarkCooldown = 0.75
+        end
+        return intent
+    end
+
+    if task.kind == "plateCatch" then
+        local lure = sim.lure
+        local plate = task.plate
+        if lure and lure:isEnabled() and (lure.usesLeft > 0 or lure.active or lure.flying) then
+            if lure.flying or lure.active then
+                intent.moveX = 0
+                return intent
+            end
+            if lure.cooldown > 0 then
+                intent.moveX = 0
+                return intent
+            end
+            local dPlate = dist(p.x, p.y, plate.x, plate.y)
+            local maxThrow = lure.config.range * 0.9
+            if dPlate > maxThrow then
+                self:walkStraight(intent, plate.x, dt, task.guard.x)
+            else
+                intent.moveX = 0
+                intent.aimX = plate.x
+                intent.aimY = plate.y - 2
+                intent.lurePressed = true
+            end
+            return intent
+        end
+
+        local g = task.guard
+        local side = (g.x >= plate.x) and 1 or -1
+        local desiredX = g.x + side * 95
+        local gd = dist(p.x, p.y, g.x, g.y)
+        local onSide = side * (p.x - g.x) >= 55
+        intent.aimX = g.x
+        intent.aimY = g.y
+        if not onSide then
+            self:walkStraight(intent, desiredX, dt, g.x)
+            if gd < 72 and p.onGround then
+                intent.jumpPressed = true
+                intent.jumpHeld = true
+            end
+        else
+            if gd < 68 then
+                intent.moveX = side
+            elseif gd > 150 then
+                intent.moveX = -side
+            else
+                intent.moveX = 0
+            end
+            local towardPlate = side * (g.x - plate.x) > 6
+            if towardPlate and gd <= 158 and self.herdBarkCooldown <= 0 and p.onGround then
+                self.herdHold = 0.06
+                intent.barkHeld = true
+            end
+        end
+        return intent
+    elseif task.kind == "offPost" then
+        local hz = sim.hazards
+        local net = task.net
+        local lever = task.lever
+        local lure = sim.lure
+        local netOn = hz.channelOn[net.channel] == true
+        if not netOn then
+            if lever then
+                local dLever = dist(p.x, p.y, lever.x, lever.y)
+                if dLever <= 48 then
+                    intent.moveX = 0
+                    intent.interact = true
+                else
+                    self:walkStraight(intent, lever.x, dt, task.guard.x)
+                end
+                return intent
+            end
+            return intent
+        end
+        if lure and lure:isEnabled() and (lure.usesLeft > 0 or lure.active or lure.flying) then
+            if lure.flying or lure.active then
+                intent.moveX = 0
+                return intent
+            end
+            if lure.cooldown > 0 then
+                intent.moveX = 0
+                return intent
+            end
+            local dNet = dist(p.x, p.y, net.x, net.y)
+            if dNet > lure.config.range * 0.9 then
+                self:walkStraight(intent, net.x, dt, task.guard.x)
+            else
+                intent.moveX = 0
+                intent.aimX = net.x
+                intent.aimY = net.y + 20
+                intent.lurePressed = true
+            end
+            return intent
+        end
+        return intent
+    end
+    return intent
+end
+
 function Bot:update(dt)
     local sim = self.sim
     local p = sim.player
@@ -392,9 +620,18 @@ function Bot:update(dt)
         aimY = p.y,
         barkHeld = false,
         interact = false,
+        lurePressed = false,
     }
     if not p.alive then
         return intent
+    end
+
+    local strategy = findStrategy(sim)
+    if not strategy and self.strategy then
+        self.strategy = nil
+    end
+    if strategy then
+        return self:runStrategy(dt, intent, strategy)
     end
 
     local obj = sim.objective

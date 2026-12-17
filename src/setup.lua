@@ -6,6 +6,7 @@ local Platforms = require("src.platforms")
 local Hazards = require("src.hazards")
 local Decor = require("src.decor")
 local Objective = require("src.objective")
+local Lure = require("src.lure")
 local UI = require("src.ui")
 
 local Setup = {}
@@ -133,11 +134,12 @@ Setup.HAZARD_BTN_ADD_BOUNCE = { x = 886, y = 102, w = 92, h = 22 }
 Setup.HAZARD_BTN_ADD_SPIKE = { x = 982, y = 102, w = 82, h = 22 }
 Setup.HAZARD_BTN_ADD_WATER = { x = 1068, y = 102, w = 82, h = 22 }
 Setup.HAZARD_BTN_DELETE = { x = 1154, y = 102, w = 104, h = 22 }
-Setup.HAZARD_BTN_ADD_GATE = { x = 886, y = 128, w = 70, h = 22 }
-Setup.HAZARD_BTN_ADD_LEVER = { x = 960, y = 128, w = 70, h = 22 }
-Setup.HAZARD_BTN_ADD_PLATE = { x = 1034, y = 128, w = 70, h = 22 }
-Setup.HAZARD_BTN_ADD_ECHO = { x = 1108, y = 128, w = 70, h = 22 }
-Setup.HAZARD_BTN_ADD_TARGET = { x = 1182, y = 128, w = 76, h = 22 }
+Setup.HAZARD_BTN_ADD_GATE = { x = 886, y = 128, w = 58, h = 22 }
+Setup.HAZARD_BTN_ADD_LEVER = { x = 946, y = 128, w = 58, h = 22 }
+Setup.HAZARD_BTN_ADD_PLATE = { x = 1006, y = 128, w = 58, h = 22 }
+Setup.HAZARD_BTN_ADD_ECHO = { x = 1066, y = 128, w = 58, h = 22 }
+Setup.HAZARD_BTN_ADD_TARGET = { x = 1126, y = 128, w = 64, h = 22 }
+Setup.HAZARD_BTN_ADD_NET = { x = 1192, y = 128, w = 66, h = 22 }
 
 local CHANNEL_FIELD = { key = "channel", label = "Channel", values = { "", "A", "B", "C", "D" }, decimals = 0 }
 local PULSE_FIELD = { key = "pulse", label = "Pulse s", step = 0.5, min = 0, max = 30, decimals = 1 }
@@ -161,6 +163,11 @@ Setup.HAZARD_FIELDS = {
         { key = "w",        label = "Width",     step = 8,  min = 24,  max = 640, decimals = 0 },
         { key = "h",        label = "Height",    step = 8,  min = 24,  max = 400, decimals = 0 },
         { key = "buoyancy", label = "Buoyancy",  step = 50, min = 50,  max = 2400, decimals = 0 },
+    },
+    net = {
+        { key = "w", label = "Width", step = 8, min = 24, max = 512, decimals = 0 },
+        { key = "h", label = "Height", step = 8, min = 24, max = 256, decimals = 0 },
+        CHANNEL_FIELD,
     },
     gate = {
         { key = "w", label = "Width", step = 4, min = 8, max = 512, decimals = 0 },
@@ -338,6 +345,7 @@ local function hazardLabel(kind)
     if kind == "spike" then return "Spike" end
     if kind == "water" then return "Water" end
     if kind == "gate" then return "Gate" end
+    if kind == "net" then return "Net" end
     if kind == "lever" then return "Lever" end
     if kind == "plate" then return "Plate" end
     if kind == "echo_sensor" then return "Echo" end
@@ -414,6 +422,8 @@ local function normalizeSpawn(sp)
         tx = tx,
         ty = ty,
         stats = stats,
+        guard = sp.guard == true,
+        anchored = sp.anchored == true,
         patrol = normalizePatrol(sp.patrol, tx, ty),
     }
 end
@@ -453,6 +463,7 @@ function Setup.new()
     })
     self.objective = normalizeObjective(nil, self.playerSpawn)
     self.enemySpawns = cloneEnemyList(Setup.DEFAULT_ENEMY_SPAWNS)
+    self.lureConfig = Lure.normalizeConfig(nil)
     self.brushIndex = 1
     self.selected = nil -- nil, "player", or integer enemy index
     self.dragging = false
@@ -798,6 +809,8 @@ function Setup:addHazard(kind)
             kind = "water", x = worldW * 0.5, y = worldH * 0.62,
             w = 192, h = 96, buoyancy = 700,
         }
+    elseif kind == "net" then
+        cfg = { kind = "net", x = worldW * 0.5, y = worldH * 0.55, w = 80, h = 64, channel = "A" }
     elseif kind == "gate" then
         cfg = { kind = "gate", x = worldW * 0.5, y = worldH * 0.5, w = 32, h = 96, channel = "A" }
     elseif kind == "lever" then
@@ -1273,6 +1286,8 @@ function Setup:toData()
             tx = sp.tx,
             ty = sp.ty,
             stats = stats,
+            guard = sp.guard == true,
+            anchored = sp.anchored == true,
             patrol = {
                 tx1 = patrol.tx1,
                 ty1 = patrol.ty1,
@@ -1316,6 +1331,7 @@ function Setup:toData()
         hazards = hazardConfigs,
         decor = decorConfigs,
         objective = objective,
+        lure = copyTable(self.lureConfig or Lure.normalizeConfig(nil)),
     }
 end
 
@@ -1332,6 +1348,7 @@ function Setup:fromData(data)
     self.playerSpawn = player
     self.objective = normalizeObjective(data.objective, self.playerSpawn)
     self.enemySpawns = cloneEnemyList(data.enemySpawns)
+    self.lureConfig = Lure.normalizeConfig(data.lure)
 
     local layout = data.tileLayout or data.layout
     self.tileLayout = normalizeLayout(layout)
@@ -1424,6 +1441,7 @@ end
 function Setup:resetDefaults()
     self.enemySpawns = cloneEnemyList(Setup.DEFAULT_ENEMY_SPAWNS)
     self.objective = normalizeObjective(nil, self.playerSpawn)
+    self.lureConfig = Lure.normalizeConfig(nil)
     self.tileLayout = Tilemap.defaultLayout()
     self.platformConfigs = Platforms.defaultConfigs()
     self.selected = nil
@@ -1808,6 +1826,9 @@ function Setup:mousepressed(x, y, button, tilemap, platforms)
                 return nil
             elseif pointInRect(x, y, Setup.HAZARD_BTN_ADD_TARGET) then
                 self:addHazard("attack_switch")
+                return nil
+            elseif pointInRect(x, y, Setup.HAZARD_BTN_ADD_NET) then
+                self:addHazard("net")
                 return nil
             elseif pointInRect(x, y, Setup.HAZARD_PANEL) then
                 local shown = math.min(#self.hazardConfigs, 6)
@@ -2616,6 +2637,7 @@ local function drawHazardPanel(setup)
     UI.button(Setup.HAZARD_BTN_ADD_PLATE, "+ Plate", { style = "primary" })
     UI.button(Setup.HAZARD_BTN_ADD_ECHO, "+ Echo", { style = "primary" })
     UI.button(Setup.HAZARD_BTN_ADD_TARGET, "+ Target", { style = "primary" })
+    UI.button(Setup.HAZARD_BTN_ADD_NET, "+ Net", { style = "primary" })
 
     local shown = math.min(#setup.hazardConfigs, 6)
     if shown == 0 then

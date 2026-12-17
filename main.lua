@@ -12,6 +12,7 @@ local Decor = require("src.decor")
 local Levels = require("src.levels")
 local Objective = require("src.objective")
 local Bark = require("src.bark")
+local Lure = require("src.lure")
 local UI = require("src.ui")
 local Autoplayer = require("src.autoplayer")
 
@@ -24,6 +25,7 @@ local hazards
 local decor
 local objective
 local bark
+local lure
 local player
 local actors
 local enemies
@@ -36,6 +38,7 @@ local showFullDebug = false
 local showStateLabels = true
 local jumpQueued = false
 local attackQueued = false
+local lureQueued = false
 local currentArchetypeIdx = 6 -- Default: Walk + Jump, Ranged
 local currentLevelName = "Default Level"
 
@@ -125,10 +128,11 @@ local function ensureNavgraph()
     end
 end
 
-local function spawnEnemy(archetypeId, tx, ty, stats, patrolCfg)
+local function spawnEnemy(archetypeId, tx, ty, stats, patrolCfg, isGuard, isAnchored)
     local def = Archetypes.get(archetypeId)
     local x, y = Setup.getWorldPos(def.id, tx, ty, tilemap)
     local enemy = Actor.new(def, x, y, "enemy", stats)
+    enemy.guard = isGuard == true
     Collision.clampToTilemap(enemy, tilemap)
     local pcfg = patrolCfg or {}
     local ts = Tilemap.TILE_SIZE
@@ -148,6 +152,7 @@ local function spawnEnemy(archetypeId, tx, ty, stats, patrolCfg)
         requiresLOS = pcfg.requiresLOS == true,
     }
     enemy.ai = AI.new(enemy, navgraph, patrol)
+    enemy.ai.anchored = isAnchored == true
     actors[#actors + 1] = enemy
     enemies[#enemies + 1] = enemy
     return enemy
@@ -172,6 +177,7 @@ local function createAutoBot()
         combat = combat,
         objective = objective,
         bark = bark,
+        lure = lure,
         platforms = platforms,
         navgraph = navgraph,
         setup = setup,
@@ -193,6 +199,7 @@ local function syncAutoBotSim()
     autoBotSim.combat = combat
     autoBotSim.objective = objective
     autoBotSim.bark = bark
+    autoBotSim.lure = lure
     autoBotSim.platforms = platforms
     autoBotSim.navgraph = navgraph
     autoBotSim.setup = setup
@@ -213,6 +220,7 @@ local function startLevelFromSetup()
     navgraphDirty = true
     ensureNavgraph()
     bark = Bark.new()
+    lure = Lure.new(setup.lureConfig)
     actors = {}
     enemies = {}
 
@@ -225,7 +233,7 @@ local function startLevelFromSetup()
     actors[#actors + 1] = player
 
     for _, sp in ipairs(setup.enemySpawns) do
-        spawnEnemy(sp.archetype, sp.tx, sp.ty, sp.stats, sp.patrol)
+        spawnEnemy(sp.archetype, sp.tx, sp.ty, sp.stats, sp.patrol, sp.guard, sp.anchored)
     end
 
     local objCfg = setup.objective
@@ -239,6 +247,7 @@ local function startLevelFromSetup()
 
     jumpQueued = false
     attackQueued = false
+    lureQueued = false
     foresightHeld = false
     snapCamera()
     mode = "playing"
@@ -259,11 +268,13 @@ local function enterSetupMode()
         tilemap.dynamicSolids = {}
     end
     bark = nil
+    lure = nil
     actors = {}
     enemies = {}
     objective = nil
     jumpQueued = false
     attackQueued = false
+    lureQueued = false
     foresightHeld = false
     mode = "setup"
 end
@@ -302,10 +313,12 @@ local function enterMenuMode()
     enemies = {}
     objective = nil
     bark = nil
+    lure = nil
     player = nil
     camX, camY = 0, 0
     jumpQueued = false
     attackQueued = false
+    lureQueued = false
     foresightHeld = false
     mode = "menu"
     refreshMenuEntries()
@@ -487,6 +500,8 @@ function love.keypressed(key)
         local tx = love.math.random(15, 26)
         local ty = (def.movement == "fly") and love.math.random(3, 6) or 21
         spawnEnemy(def.id, tx, ty)
+    elseif key == "g" then
+        lureQueued = true
     elseif key == "e" then
         if hazards and player and player.alive then
             if hazards:interact(player) then
@@ -624,11 +639,13 @@ local function buildPlayerIntent()
         jumpPressed = jumpQueued,
         jumpHeld = jumpHeld,
         attackPressed = attackQueued or attackHeld,
+        lurePressed = lureQueued,
         aimX = mx + camX,
         aimY = my + camY,
     }
     jumpQueued = false
     attackQueued = false
+    lureQueued = false
     return intent
 end
 
@@ -678,12 +695,13 @@ local function updateGame(dt)
     end
 
     -- 1. Update player
+    local pIntent
     if player and player.alive then
-        local pIntent
         if autoIntent then
             pIntent = autoIntent
             jumpQueued = false
             attackQueued = false
+            lureQueued = false
         else
             pIntent = buildPlayerIntent()
         end
@@ -691,6 +709,11 @@ local function updateGame(dt)
     else
         jumpQueued = false
         attackQueued = false
+        lureQueued = false
+    end
+
+    if lure then
+        lure:update(dt, player, autoIntent or pIntent, tilemap)
     end
 
     -- 1b. Bark echoes (charge/release, expansion, push and echo sensors)
@@ -717,9 +740,12 @@ local function updateGame(dt)
     -- 2. Update enemy AI + movement/attacks
     local threats = bark and bark:getThreats() or nil
     for _, enemy in ipairs(enemies) do
-        if enemy.alive then
-            local eIntent = enemy.ai:update(dt, player, enemies, tilemap, combat, objective, threats)
+        if enemy.alive and not enemy.captured then
+            local eIntent = enemy.ai:update(dt, player, enemies, tilemap, combat, objective, threats, lure)
             enemy:update(dt, eIntent, tilemap, combat, platforms)
+        elseif enemy.captured then
+            enemy.vx = 0
+            enemy.vy = 0
         end
     end
 
@@ -920,6 +946,15 @@ local function drawHUD()
             love.graphics.line(mxm, by + 2, mxm, by + bh - 2)
         end
         UI.text(bx + 8, by + 1, ("BARK  [Q / RMB hold]  T%d"):format(tier), UI.COLORS.text)
+    end
+
+    if lure and lure:isEnabled() then
+        local bx, by, bw, bh = 12, 86, 210, 16
+        love.graphics.setColor(0.05, 0.06, 0.09, 0.82)
+        love.graphics.rectangle("fill", bx, by, bw, bh, 4, 4)
+        local status = lure:getStatusText() or ""
+        local color = (lure.usesLeft > 0 and lure.cooldown <= 0) and { 1.0, 0.68, 0.90, 1.0 } or UI.COLORS.muted
+        UI.text(bx + 8, by + 1, status, color)
     end
 
     -- Bottom archetype switcher (y = 704..720)
@@ -1156,6 +1191,9 @@ function love.draw()
         objective:drawBoneAndCarrier()
     end
 
+    if lure then
+        lure:draw()
+    end
     if bark then
         bark:drawCharge(player)
         bark:draw()

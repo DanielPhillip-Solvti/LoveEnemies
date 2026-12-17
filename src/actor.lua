@@ -56,6 +56,9 @@ function Actor.new(archetypeDef, x, y, team, stats)
     self.inWater = false
     self.waterBuoyancy = 0
     self.alive = true
+    self.guard = false
+    self.captured = false
+    self.capturedNet = nil
 
     self:setArchetype(archetypeDef, true)
     return self
@@ -102,6 +105,11 @@ end
 
 function Actor:update(dt, intent, tilemap, combat, platforms)
     if not self.alive then
+        return
+    end
+    if self.captured then
+        self.vx = 0
+        self.vy = 0
         return
     end
 
@@ -331,6 +339,12 @@ function Actor:draw(showDebugState)
         -- Inner ring distinguishes flyer
         love.graphics.setColor(0.08, 0.10, 0.14, 0.75)
         love.graphics.circle("line", self.x, self.y, self.halfW * 0.55)
+        if self.guard then
+            love.graphics.setColor(1.0, 0.80, 0.35, 0.95)
+            love.graphics.setLineWidth(2)
+            love.graphics.circle("line", self.x, self.y, self.halfW + 3)
+            love.graphics.setLineWidth(1)
+        end
     else
         local x0 = self.x - self.halfW
         local y0 = self.y - self.halfH
@@ -338,6 +352,12 @@ function Actor:draw(showDebugState)
         love.graphics.rectangle("fill", x0, y0, self.size, self.size)
         love.graphics.setColor(0.95, 0.98, 1.0, 0.9)
         love.graphics.rectangle("line", x0, y0, self.size, self.size)
+        if self.guard then
+            love.graphics.setColor(1.0, 0.80, 0.35, 0.95)
+            love.graphics.setLineWidth(2)
+            love.graphics.rectangle("line", x0 - 3, y0 - 3, self.size + 6, self.size + 6)
+            love.graphics.setLineWidth(1)
+        end
 
         -- Inner primitive differentiates walk vs jump vs walk_jump cleanly
         love.graphics.setColor(0.08, 0.10, 0.14, 0.78)
@@ -405,6 +425,8 @@ function Actor:draw(showDebugState)
             love.graphics.setColor(1.0, 0.55, 0.85, 1.0)
         elseif st == "STEAL" then
             love.graphics.setColor(1.0, 0.80, 0.45, 1.0)
+        elseif st == "INVESTIGATE" then
+            love.graphics.setColor(1.0, 0.58, 0.86, 1.0)
         else
             love.graphics.setColor(0.7, 0.7, 0.7, 1.0)
         end
@@ -412,7 +434,7 @@ function Actor:draw(showDebugState)
 
         if showDebugState then
             love.graphics.setColor(1, 1, 1, 0.92)
-            love.graphics.print(st, self.x - 18, by - 14)
+            love.graphics.print(self.captured and "CAUGHT" or st, self.x - 18, by - 14)
         end
     end
 end

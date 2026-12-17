@@ -9,6 +9,7 @@ local AI = require("src.ai")
 local Combat = require("src.combat")
 local Objective = require("src.objective")
 local Bark = require("src.bark")
+local Lure = require("src.lure")
 local Setup = require("src.setup")
 
 local Sim = {}
@@ -33,6 +34,7 @@ function Sim.new(data, opts)
     self.navgraph = NavGraph.new(self.tilemap, self.platforms)
     self.combat = Combat.new()
     self.bark = Bark.new()
+    self.lure = Lure.new(setup.lureConfig)
 
     local pSpawn = setup.playerSpawn
     local pDef = Archetypes.get(pSpawn.archetype)
@@ -46,6 +48,7 @@ function Sim.new(data, opts)
         local def = Archetypes.get(sp.archetype)
         local ex, ey = Setup.getWorldPos(def.id, sp.tx, sp.ty, self.tilemap)
         local enemy = Actor.new(def, ex, ey, "enemy", sp.stats)
+        enemy.guard = sp.guard == true
         Collision.clampToTilemap(enemy, self.tilemap)
         local pcfg = sp.patrol or {}
         local ts = Tilemap.TILE_SIZE
@@ -65,6 +68,7 @@ function Sim.new(data, opts)
             requiresLOS = pcfg.requiresLOS == true,
         }
         enemy.ai = AI.new(enemy, self.navgraph, patrol)
+        enemy.ai.anchored = sp.anchored == true
         self.actors[#self.actors + 1] = enemy
         self.enemies[#self.enemies + 1] = enemy
     end
@@ -126,6 +130,7 @@ function Sim:step(dt, intent)
         self.player:update(dt, intent, self.tilemap, self.combat, self.platforms)
     end
 
+    self.lure:update(dt, self.player, intent, self.tilemap)
     self.bark:update(dt, self.player, intent.barkHeld and self.player.alive, self.actors, self.hazards)
     if self.hazards:consumeGeometryChanged() then
         self.navgraphDirty = true
@@ -137,10 +142,13 @@ function Sim:step(dt, intent)
 
     local threats = self.bark:getThreats()
     for _, enemy in ipairs(self.enemies) do
-        if enemy.alive then
+        if enemy.alive and not enemy.captured then
             local eIntent = enemy.ai:update(dt, self.player, self.enemies, self.tilemap,
-                self.combat, self.objective, threats)
+                self.combat, self.objective, threats, self.lure)
             enemy:update(dt, eIntent, self.tilemap, self.combat, self.platforms)
+        elseif enemy.captured then
+            enemy.vx = 0
+            enemy.vy = 0
         end
     end
 

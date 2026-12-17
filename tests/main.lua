@@ -14,6 +14,7 @@ local Objective = require("src.objective")
 local Bark = require("src.bark")
 local Setup = require("src.setup")
 local Levels = require("src.levels")
+local Sim = require("src.sim")
 local Playtest = require("tests.playtest")
 
 local tests = {}
@@ -498,7 +499,11 @@ test("built-in example levels are valid and simulation-safe", function()
         expect(setup.playerSpawn.stats.maxHp >= 200, entry.id .. ": built-in player should have boosted health")
         expect(#setup.enemySpawns == #raw.enemySpawns, entry.id .. ": all enemy spawns should be valid")
         for _, sp in ipairs(setup.enemySpawns) do
-            expect(sp.stats.maxHp <= 90, entry.id .. ": built-in enemies should be tuned squishier")
+            if not sp.guard then
+                expect(sp.stats.maxHp <= 90, entry.id .. ": built-in enemies should be tuned squishier")
+            else
+                expect(sp.stats.maxHp >= 400, entry.id .. ": sturdy guards should have high health")
+            end
             expect(sp.stats.cooldown >= 0.6, entry.id .. ": built-in enemies should have slower attack cooldowns")
         end
         expect(#setup.platformConfigs == #(raw.platforms or {}), entry.id .. ": platforms should load")
@@ -561,6 +566,8 @@ test("setup round-trips new hazard devices and channel fields", function()
     setup:addHazard("plate")
     setup:addHazard("echo_sensor")
     setup:addHazard("attack_switch")
+    setup:addHazard("net")
+    setup.hazardConfigs[#setup.hazardConfigs].channel = "D"
     setup:addHazard("bounce")
     local bounce = setup.hazardConfigs[#setup.hazardConfigs]
     bounce.channel = "B"
@@ -578,7 +585,8 @@ test("setup round-trips new hazard devices and channel fields", function()
     end
     expect(kinds.gate == 1 and kinds.lever == 1 and kinds.plate == 1
         and kinds.echo_sensor == 1 and kinds.attack_switch == 1
-        and kinds.bounce == 1 and kinds.spike == 1, "all device kinds should round-trip")
+        and kinds.net == 1 and kinds.bounce == 1 and kinds.spike == 1,
+        "all device kinds should round-trip")
     local b2, sp2
     for _, cfg in ipairs(s2.hazardConfigs) do
         if cfg.kind == "bounce" then b2 = cfg elseif cfg.kind == "spike" then sp2 = cfg end
@@ -942,6 +950,190 @@ test("keep-away nav scoring bends away from active threat zones", function()
         "threat-aware goal should move away from the echo zone")
 end)
 
+
+local function flatLevelData(cols, enemies, hazards, opts)
+    opts = opts or {}
+    local interior = string.rep(".", cols - 2)
+    local layout = { string.rep("#", cols) }
+    for _ = 1, 12 do
+        layout[#layout + 1] = "#" .. interior .. "#"
+    end
+    layout[#layout + 1] = string.rep("#", cols)
+    return {
+        playerSpawn = {
+            archetype = "walk_jump_ranged",
+            tx = opts.playerTx or 4,
+            ty = 13,
+            stats = { maxHp = 220, moveSpeed = 270, damage = 22, cooldown = 0.42 },
+        },
+        enemySpawns = enemies,
+        tileLayout = layout,
+        platforms = {},
+        hazards = hazards or {},
+        decor = {},
+        objective = {
+            enabled = true,
+            carrierIndex = opts.carrierIndex or 1,
+            startWithPlayer = opts.startWithPlayer == true,
+            doghouse = { tx = 2, ty = 13 },
+        },
+        lure = opts.lure,
+    }
+end
+
+local function findHazard(sim, kind, channel)
+    for _, h in ipairs(sim.hazards.list) do
+        if h.kind == kind and (channel == nil or h.channel == channel) then
+            return h
+        end
+    end
+    return nil
+end
+
+test("setup round-trips lure config, guard and anchored spawn flags", function()
+    local data = flatLevelData(30, {
+        { archetype = "walk_melee", tx = 12, ty = 13, guard = true, anchored = true,
+          stats = { maxHp = 900, moveSpeed = 165, damage = 10, cooldown = 0.8 },
+          patrol = { tx1 = 12, ty1 = 13, tx2 = 12, ty2 = 13, aggro = 100, aggroCooldown = 8 } },
+    }, {
+        { kind = "net", x = 304, y = 380, w = 80, h = 80, channel = "A" },
+    }, {
+        carrierIndex = 1,
+        lure = { enabled = true, uses = 2, cooldown = 0.7, lifetime = 3.5, range = 460, noticeRadius = 500, flightSpeed = 760 },
+    })
+    local setup = Setup.new()
+    setup:fromData(data)
+    expect(setup.enemySpawns[1].guard == true, "guard flag should load")
+    expect(setup.enemySpawns[1].anchored == true, "anchored flag should load")
+    expect(setup.lureConfig.enabled == true and setup.lureConfig.uses == 2, "lure config should load")
+    expect(setup.hazardConfigs[1].kind == "net", "net should load")
+    local rt = setup:toData()
+    local s2 = Setup.new()
+    s2:fromData(rt)
+    expect(s2.enemySpawns[1].guard == true and s2.enemySpawns[1].anchored == true,
+        "guard and anchored flags should round-trip")
+    expect(s2.lureConfig.enabled == true and s2.lureConfig.lifetime == 3.5,
+        "lure config should round-trip")
+    expect(s2.hazardConfigs[1].kind == "net" and s2.hazardConfigs[1].channel == "A",
+        "net should round-trip")
+end)
+
+test("lure pulls non-carrier guards into INVESTIGATE and expires; carriers ignore it", function()
+    local data = flatLevelData(32, {
+        { archetype = "walk_melee", tx = 15, ty = 13, guard = true, anchored = true,
+          stats = { maxHp = 900, moveSpeed = 190, damage = 10, cooldown = 0.8 },
+          patrol = { tx1 = 15, ty1 = 13, tx2 = 15, ty2 = 13, aggro = 120, aggroCooldown = 8 } },
+        { archetype = "walk_melee", tx = 24, ty = 13,
+          stats = { maxHp = 75, moveSpeed = 175, damage = 12, cooldown = 0.7 } },
+    }, {}, {
+        carrierIndex = 2,
+        lure = { enabled = true, uses = 2, cooldown = 0.2, lifetime = 1.0, range = 520, noticeRadius = 700, flightSpeed = 900 },
+    })
+    local sim = Sim.new(data)
+    local guard = sim.enemies[1]
+    local carrier = sim.enemies[2]
+    local intent = { moveX = 0, moveY = 0, aimX = 360, aimY = 400, lurePressed = true }
+    sim:step(1 / 60, intent)
+    expect(sim.lure.usesLeft == 1, "throwing should consume one lure use")
+    expect(sim.lure.flying or sim.lure.active, "lure should be in flight or active")
+    for _ = 1, 45 do
+        sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    end
+    expect(sim.lure.active, "lure should have landed by now")
+    expect(guard.ai.state == "INVESTIGATE", "guard should investigate the landed toy")
+    expect(guard.ai.investigateLureId == sim.lure.id, "guard should track the active lure")
+    expect(carrier.ai.state == "KEEP_AWAY", "the bone carrier should ignore the toy")
+    for _ = 1, 90 do
+        sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    end
+    expect(not sim.lure.active, "lure should expire after its lifetime")
+    expect(guard.ai.investigateLureId == nil, "guard should stop investigating after expiry")
+    expect(guard.ai.state ~= "INVESTIGATE", "guard should resume normal behavior after expiry")
+end)
+
+test("catch net holds enemies while active, releases them when off, and drops a carrier's bone", function()
+    local data = flatLevelData(30, {
+        { archetype = "walk_melee", tx = 12, ty = 13, stats = { maxHp = 75, moveSpeed = 175, damage = 10, cooldown = 0.8 } },
+    }, {
+        { kind = "net", x = 368, y = 380, w = 100, h = 100, channel = "B" },
+    }, { carrierIndex = 1 })
+    local sim = Sim.new(data)
+    local carrier = sim.enemies[1]
+    carrier.x = 368
+    carrier.y = 405
+    sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    expect(not carrier.captured, "an inactive net should not capture anyone")
+    expect(sim.objective.state == "carried", "carrier should still hold the bone before capture")
+
+    sim.hazards:toggleChannel("B")
+    sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    expect(carrier.captured == true and carrier.capturedNet ~= nil, "active net should capture the carrier")
+    expect(sim.objective.state == "loose", "capturing a carrier should knock the bone loose")
+
+    local heldX, heldY = carrier.x, carrier.y
+    for _ = 1, 30 do
+        sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    end
+    expect(math.abs(carrier.x - heldX) < 1 and math.abs(carrier.y - heldY) < 1,
+        "captured enemy should stay held in place")
+
+    sim.hazards:toggleChannel("B")
+    sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    expect(not carrier.captured and carrier.capturedNet == nil, "turning the channel off should release the enemy")
+end)
+
+test("a captured guard keeps a netted pressure plate latched open", function()
+    local data = flatLevelData(30, {
+        { archetype = "walk_melee", tx = 10, ty = 13, guard = true, anchored = true,
+          stats = { maxHp = 900, moveSpeed = 165, damage = 10, cooldown = 0.8 },
+          patrol = { tx1 = 10, ty1 = 13, tx2 = 10, ty2 = 13, aggro = 100, aggroCooldown = 8 } },
+        { archetype = "walk_melee", tx = 24, ty = 13, stats = { maxHp = 75, moveSpeed = 175, damage = 12, cooldown = 0.7 } },
+    }, {
+        { kind = "net", x = 304, y = 380, w = 80, h = 80, channel = "A" },
+        { kind = "plate", x = 304, y = 410, w = 64, h = 12, channel = "A" },
+        { kind = "gate", x = 720, y = 368, w = 32, h = 96, channel = "A" },
+    }, { carrierIndex = 2 })
+    local sim = Sim.new(data)
+    local guard = sim.enemies[1]
+    local plate = findHazard(sim, "plate", "A")
+    local gate = findHazard(sim, "gate", "A")
+    expect(gate.open == false, "gate should start closed")
+    sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    expect(plate.pressed == true, "anchored guard should start on the plate")
+    expect(guard.captured == true, "net and plate on the same channel should capture the guard")
+    for _ = 1, 20 do
+        sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    end
+    expect(plate.pressed == true, "captured guard should keep weighing the plate")
+    expect(sim.hazards.channelOn.A == true, "held guard should keep channel A active")
+    expect(gate.open == true, "gate should stay open while the captured guard is held")
+end)
+
+test("sturdy guards resist attack damage and knockback but bark still moves them", function()
+    local data = flatLevelData(30, {
+        { archetype = "walk_melee", tx = 12, ty = 13, guard = true, anchored = true,
+          stats = { maxHp = 900, moveSpeed = 165, damage = 10, cooldown = 0.8 },
+          patrol = { tx1 = 12, ty1 = 13, tx2 = 12, ty2 = 13, aggro = 100, aggroCooldown = 8 } },
+    }, {}, { carrierIndex = 1 })
+    local sim = Sim.new(data)
+    local guard = sim.enemies[1]
+    local hp0 = guard.hp
+    Combat.applyDamage(guard, 100, 1, 0, 260)
+    expect(math.abs((hp0 - guard.hp) - 10) < 0.01, "guard should take only 10% attack damage")
+    expect(math.abs(guard.vx - 260 * Combat.GUARD_KNOCKBACK_MUL) < 0.01,
+        "guard should receive reduced attack knockback")
+    guard.vx, guard.vy = 0, 0
+    guard.x, guard.y = sim.player.x + 80, sim.player.y
+    local hp1 = guard.hp
+    local bark = Bark.new()
+    bark:emit(sim.player.x, sim.player.y, 0)
+    for _ = 1, 24 do
+        bark:update(1 / 60, sim.player, false, sim.actors, sim.hazards)
+    end
+    expect(guard.hp == hp1, "bark should not damage the guard")
+    expect(math.abs(guard.vx) > 200, "bark should push the guard normally")
+end)
+
 test("built-in levels are winnable by an automated playthrough", function()
     local entries = Levels.builtinEntries()
     expect(#entries >= 6, "expected all built-in levels")
@@ -951,6 +1143,20 @@ test("built-in levels are winnable by an automated playthrough", function()
         puzzle_lockstep = { "A", "B" }, -- ratchet levers swap inverted/normal gates
         puzzle_echo_relay = { "A", "B", "D" }, -- dual bark resonance + attack switch
         escape_lockdown = { "A", "B", "C", "D" }, -- shutter levers seal pursuers behind
+        strategy_off_the_post = { "B" }, -- lever arms the holding net
+        strategy_fetch_and_run = { "A" }, -- lever opens the gate and arms the escape net
+    }
+    local expectedActive = {
+        strategy_bait_and_weight = { "A" },
+        strategy_heel = { "A" },
+        strategy_off_the_post = { "A", "B" },
+        strategy_fetch_and_run = { "A" },
+    }
+    local expectedCaptures = {
+        strategy_bait_and_weight = 1,
+        strategy_heel = 1,
+        strategy_off_the_post = 1,
+        strategy_fetch_and_run = 2,
     }
     local failures = {}
     for _, entry in ipairs(entries) do
@@ -968,9 +1174,9 @@ test("built-in levels are winnable by an automated playthrough", function()
                 drops = drops + 1
             end
         end
-        print(string.format("  PLAY %-20s %s t=%5.1fs hp=%3d/%d enemiesLeft=%d latched=[%s] drops=%d",
+        print(string.format("  PLAY %-26s %s t=%5.1fs hp=%3d/%d enemiesLeft=%d latched=[%s] drops=%d captures=%d",
             entry.id, status, result.time, math.ceil(result.hp), result.maxHp,
-            result.enemiesAlive, table.concat(latched, ","), drops))
+            result.enemiesAlive, table.concat(latched, ","), drops, result.captures or 0))
         if not result.won then
             failures[#failures + 1] = string.format("%s (%s t=%.1fs events=[%s])",
                 entry.id, status, result.time, table.concat(result.events, "; "))
@@ -983,10 +1189,24 @@ test("built-in levels are winnable by an automated playthrough", function()
             if required then
                 for _, ch in ipairs(required) do
                     if not (result.latched and result.latched[ch]) then
-                        failures[#failures + 1] = string.format("%s did not use required channel %s",
+                        failures[#failures + 1] = string.format("%s did not latch required channel %s",
                             entry.id, ch)
                     end
                 end
+            end
+            local requiredActive = expectedActive[entry.id]
+            if requiredActive then
+                for _, ch in ipairs(requiredActive) do
+                    if not (result.activeChannels and result.activeChannels[ch]) then
+                        failures[#failures + 1] = string.format("%s did not activate required channel %s",
+                            entry.id, ch)
+                    end
+                end
+            end
+            local minCaptures = expectedCaptures[entry.id]
+            if minCaptures and (result.captures or 0) < minCaptures then
+                failures[#failures + 1] = string.format("%s captured %d enemies, expected at least %d",
+                    entry.id, result.captures or 0, minCaptures)
             end
         end
     end

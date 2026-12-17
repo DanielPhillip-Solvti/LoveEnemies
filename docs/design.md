@@ -1,0 +1,138 @@
+# Enemies — Design Direction
+
+**Pitch:** A slapstick tactical platformer in which a pet dog recovers stolen bones from woodland creatures. The bone remains the goal; the puzzle is getting to it and getting it home without fighting every creature in the yard.
+
+**Tone:** Mischievous, readable, physical comedy.
+**Win condition:** Recover the bone and carry it to the doghouse. No capture trial or separate puzzle mode is required.
+**Planning spine:** Enemy position is the lock. Guards weigh plates, hold shutters, block corridors, and chase carriers; the player changes where they stand.
+
+---
+
+## 1. Design Pillars
+
+1. **The bone is always the goal.** Every mechanic ultimately helps the player reach a carrier, force a drop, or escape with the bone to the doghouse.
+2. **Position is the lock.** Strategic levels make where enemies stand the key to opening a route or escaping. Enemy placement and movement are puzzle state, not background noise.
+3. **Herd, goad, catch.** Bark pushes and scares; a thrown squeak toy pulls; a catch net holds. These are the primary verbs for moving creatures around.
+4. **Avoid the fight, don't ban it.** Attacks remain available, but tough guards make killing slow and unreliable. The intended solution is manipulation, not a no-combat rule.
+5. **Readable contraptions.** Foresight, visible device state, and predictable reactions let players plan before acting.
+6. **Small vocabulary, deep combinations.** A few verbs and the existing channel/trigger/actuator system should produce the puzzles; avoid adding a parallel power-up or combat system.
+
+---
+
+## 2. Core Loop
+
+**Read** (whose position blocks the bone, which plates and channels matter) → **Prepare** (position yourself, throw a lure, set a channel) → **Herd / goad** (push with bark or pull with a lure) → **Catch** (hold the guard in a net or pin it on a plate) → **Retrieve** (reach the carrier, force the drop, take the bone) → **Escape** (use lure/net again to stop pursuers while carrying) → **Deliver** (doghouse).
+
+A level may emphasize only one part of this loop. The first strategic levels isolate a single verb before combining them.
+
+**First strategic level set:**
+
+| Level | Lesson | Why brute force is not the intended answer |
+|---|---|---|
+| **Bait and Weight** | Throw the toy to pull a guard onto a netted pressure plate; the held guard keeps a gate open. | The plate cannot be held by the player while crossing the gate, and attacking the guard does not hold it there. |
+| **Heel** | Bark-push a guard onto a netted plate without using a lure. | No lure is available, and shooting knocks the guard around without pinning it. |
+| **Off the Post** | Goad a guard off a plate that closes a shutter, then catch it away from the plate. | The guard is too tough to remove quickly; catching it on the plate would keep the shutter closed. |
+| **Fetch and Run** | Pull the lever to open the gate and arm the net in the passage; retrieve the bone, then retreat through the net while tough guards chase. | The carry slow lets faster guards catch up, and the armed net catches them as they follow through the choke. |
+
+---
+
+## 3. Player Verbs
+
+| Verb | Input | Effect | Limits | Puzzle use |
+|---|---|---|---|---|
+| **Move / jump / carry** | `A/D`, `W/Space` | Traverse and carry the bone; carrying applies the existing speed penalty. | Normal platforming limits. | Reach devices, bait pursuit, deliver the bone. |
+| **Bark echo** | Hold/release `Q` or right mouse | Expanding rings push enemies away, interrupt stealing, and create temporary threat zones that enemies avoid. | Charge time and ring lifetime; it does not kill. | Push a guard onto a plate/net; scare a carrier toward a route; keep a guard away from a spot. |
+| **Squeak toy (lure)** | `G`, aimed at the cursor | A thrown toy lands and attracts non-carrier guards to investigate it. | One active toy, limited uses per attempt, expires after a short investigation window. | Pull a guard off a post, into a corridor, or onto a prepared plate/net. |
+| **Catch net** | Level device, triggered by its channel | While its channel is on, enemy actors inside the net footprint are held in place. When the channel is off, they are released. | Only enemies are caught. Held enemies cannot attack, chase, or leave, but still weigh pressure plates and can be targeted. | Keep a guard on a plate, hold a pursuer during an escape, or pin a guard away from something. |
+| **Interact** | `E` | Operate a nearby lever. | Must be near the lever. | Toggle a net, gate, shutter, or pulse device. |
+| **Attack** | `J` / `Return` / left mouse | Damage and knock an enemy; hitting a carrier still forces the bone to drop. | Tough guards take little damage and resist attack knockback. | A quick way to force a drop when the carrier is already reachable; not a reliable way to move or remove tough guards. |
+
+**Lure rules:** carriers ignore the toy because they prioritize keeping the bone away. Non-carrier guards within notice range path to the toy, investigate it for the configured lifetime, and ignore the player and loose-bone stealing until it expires. Taking damage, or being hit by a bark echo, ends the investigation. An `anchored` guard holds its patrol post and ignores the player until a lure or bark pulls it away.
+
+**Net rules:** a net is a channel actuator with a rectangular footprint, like a gate or spike trap. Any enemy inside while the channel is active is captured; enemies entering afterward are captured too. A captured carrier drops the bone. A captured enemy keeps its exact position, so a net placed over a pressure plate can deliberately latch that plate on: the held enemy continues to supply the weight.
+
+**Tough guards:** a guard profile rather than a new archetype. Guards have very high health, sharply reduced damage from attacks, and sharply reduced knockback from attacks. Bark pushes them normally and lures attract them normally. They are still technically killable so no special rule is required.
+
+---
+
+## 4. Implemented Foundation
+
+These systems already exist and should be reused rather than duplicated.
+
+- **Bone keep-away:** `setup.objective` selects a carrier and doghouse. The carrier enters `KEEP_AWAY`, flees the player using navgraph scoring, and drops the bone when damaged. Loose bones obey pickup delays; nearby enemies can enter `STEAL`; the player carrying the bone is slowed; delivery at the doghouse wins. If the objective is disabled or no enemy exists, the legacy clear-all condition applies.
+- **Foresight:** holding `F` draws the carrier's cached flee path.
+- **Bark echoes:** charged tiers, expanding/lingering rings, push, steal interruption, temporary threat zones, and bark echo sensors.
+- **Channels and devices:** channels `A–D`; levers, pressure plates, bark echo sensors, attack switches, and pulse timers; normal gates and inverted shutters; spike traps; bounce pads; water; moving platforms.
+- **Pressure plates:** momentary weight triggers that can hold gates open while an actor stands on them. Verify that enemy and captured-enemy weight is covered when extending capture levels.
+- **AI:** chase, vantage, evade, keep-away, steal, patrol/return, sight-based patrol aggro, projectile dodging, and navgraph traversal.
+- **Authoring and simulation:** setup/editor tools, serialization, built-in levels, the headless simulation harness, the autoplayer, and screenshot tooling.
+
+---
+
+## 5. Pursuit Kit
+
+These mechanics are implemented for the strategic levels; tune numbers through level data rather than adding parallel systems.
+
+### 5.1 Squeak toy motivation
+
+- `src/lure.lua` handles the thrown toy's arc, landing point, limited uses, cooldown, lifetime, notice radius, and drawing; `G` throws toward the cursor.
+- AI `INVESTIGATE` state: non-carriers path to the active toy and stay near it until it expires, then resume their previous priorities. Carriers skip lure handling.
+- Level data supplies lure availability, uses, cooldown, lifetime, range, notice radius, and flight speed. Not every level provides a toy.
+
+### 5.2 Catch net device
+
+- Hazard kind `net`: rectangle, channel, held-enemy list, captured state, drawing, serialization, and editor add/field support.
+- While the channel is active, enemy actors overlapping the rectangle are added to the net and held. Captured actors do not move, attack, or run AI; they remain alive and continue to register for plate weight.
+- When the channel becomes inactive, captured actors are released and resume normal AI.
+- Capturing a bone carrier drops the bone through the existing objective drop hook.
+- A net and a pressure plate on the same channel form a deliberate ratchet: an enemy held on the plate keeps the channel on. Other levels place the net away from its controlling plate so the capture is temporary; the armed net in *Off the Post* is on channel B while the guard's post plate is channel A.
+
+### 5.3 Sturdy guard profile
+
+- Per-enemy `guard` flag in level data (preserved by the editor): high maximum health, 10% incoming attack damage, and 12% attack knockback. Bark pushes and lure movement are unaffected.
+- Optional `anchored` flag keeps a post guard in PATROL/RETURN and ignoring the player; it still responds to lures and is still scared off its post by bark echoes. This lets plate guards hold a position until the player deliberately manipulates them.
+- Guard profile is for non-carrier blockers and pursuers. Avoid making the carrier tough as the main obstacle; carriers still drop the bone on the first hit, so toughness there does not discourage shooting.
+
+---
+
+## 6. Built Strategic Levels
+
+The first four strategic levels are implemented as built-ins and auto-played in the test suite:
+
+- **Strategy · Bait and Weight** — a net and plate on channel A hold the gate to the carrier closed until a guard is lured onto them and caught.
+- **Strategy · Heel** — the same gate wiring, but the toy is unavailable; bark-push the guard onto the netted plate.
+- **Strategy · Off the Post** — an anchored guard weighs plate A, which closes an inverted shutter. Pull the lever to arm net B, then lure the guard onto it. The guard is held away from the post and the shutter stays open.
+- **Strategy · Fetch and Run** — pulling the lever opens the gate to the carrier and simultaneously arms a large net in the passage. Tough guards chase the slowed carrier on the way back and are caught crossing it.
+
+## 7. Level Design Rules
+
+- **The level must require enemy positioning to reach or escape with the bone.** Decorative guards or optional traps are not enough.
+- **Design the lock before the room.** Decide which plate, shutter, corridor, or chase requires a guard to be somewhere, then build geometry and channels around that.
+- **No clean brute-force bypass.** The intended manipulation should be faster and more reliable than attacking guards, shoving them with projectiles, or simply outrunning them.
+- **Teach one verb at a time.** Bait-and-catch first, bark-push without a lure second, goading off a post third, then a retrieval-plus-escape combination.
+- **Make device state visible.** A player should be able to tell which plate is pressed, which net is active, which gate it controls, and where a lure landed.
+- **Keep failure recoverable.** Reset is cheap; nets release when channels turn off; bone respawn recovery still applies. Avoid layouts where a wrong capture permanently blocks the only route.
+- **Verify the intended solution.** Tests should assert lure use, guard capture, and the relevant channel states, not merely that some bot reached the doghouse.
+
+---
+
+## 8. Deferred / Out of Direction
+
+The following are intentionally not part of the current design and should not be added without a new decision:
+
+- Power-ups, Mario-style boxes, temporary super-speed or ranged unlocks, and reward-token pipelines.
+- Mayhem/Notoriety meters, chain-reaction prop physics, and physics-sandbox scoring.
+- Separate game modes or genres (delivery scoring, party fighter, detective adventure, tower defense, roguelite, runner, turn-based tactics, cozy mission game).
+- Boss/district campaign structure and the associated fictional creature roster.
+- Capture-only or no-attack trial rules, alternate win conditions, and a second objective type.
+- Expanding the verb set beyond bark, lure, net, interact, and ordinary attacks until the four strategic levels prove the current loop.
+
+---
+
+## 9. Open Tuning Questions
+
+- Guard health, damage multiplier, and knockback multiplier values that make force impractical without feeling invincible.
+- Lure uses per attempt, cooldown, throw range, notice radius, and lifetime per level.
+- Whether a captured guard should remain targetable and whether attacking a captured guard should break the net (currently it remains targetable, but sturdy guards make this impractical).
+- How the editor should surface the net/plate latch combination; it currently edits net geometry and channel but does not explain the ratchet.
+- Further autoplayer coverage: the current bot handles lure throws, bark-pushing guards, and lever-armed nets used by the first four strategic levels; new puzzle topologies will need new strategy checks.
