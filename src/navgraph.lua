@@ -709,7 +709,7 @@ function NavGraph:findBestVantageNode(enemy, player, allEnemies, avoid)
     return bestNode, NavGraph.reconstructPath(self.nodes, prevEdge, startNode.id, bestNode.id)
 end
 
-function NavGraph:findBestEvadeNode(enemy, player, avoid)
+function NavGraph:findBestEvadeNode(enemy, player, avoid, threats)
     local movementId = enemy.movement.id
     local startNode = self:findNearestNode(enemy.x, enemy.y, movementId, movementId ~= "fly")
     if not startNode then
@@ -737,6 +737,20 @@ function NavGraph:findBestEvadeNode(enemy, player, avoid)
                 if node.tx <= 3 or node.tx >= self.tilemap.cols - 2 then
                     score = score - 45
                 end
+                if threats then
+                    for _, t in ipairs(threats) do
+                        local strength = t.strength or 1
+                        local dThreat = dist(node.x, node.y, t.x, t.y)
+                        local dangerR = t.radius or 0
+                        if dThreat < dangerR then
+                            score = score - (dangerR - dThreat) * 1.25 * strength
+                        end
+                        local nearR = (t.maxRadius or dangerR) + 120
+                        if dThreat < nearR then
+                            score = score - (nearR - dThreat) * 0.45 * strength
+                        end
+                    end
+                end
 
                 if score > bestScore then
                     bestScore = score
@@ -754,7 +768,7 @@ end
 
 -- Flee goal for a bone carrier: get far from the player, break line of sight,
 -- keep travel short, and avoid running toward the doghouse or dead-end corners.
-function NavGraph:findBestKeepAwayNode(enemy, player, avoid, avoidPoint, avoidRadius)
+function NavGraph:findBestKeepAwayNode(enemy, player, avoid, avoidPoint, avoidRadius, threats)
     local movementId = enemy.movement.id
     local startNode = self:findNearestNode(enemy.x, enemy.y, movementId, movementId ~= "fly")
     if not startNode then
@@ -784,6 +798,20 @@ function NavGraph:findBestKeepAwayNode(enemy, player, avoid, avoidPoint, avoidRa
                     end
                     if dAvoid < 64 then
                         score = score - 400
+                    end
+                end
+                if threats then
+                    for _, t in ipairs(threats) do
+                        local strength = t.strength or 1
+                        local dThreat = dist(node.x, node.y, t.x, t.y)
+                        local dangerR = t.radius or 0
+                        if dThreat < dangerR then
+                            score = score - (dangerR - dThreat) * 1.8 * strength
+                        end
+                        local nearR = (t.maxRadius or dangerR) + 140
+                        if dThreat < nearR then
+                            score = score - (nearR - dThreat) * 0.55 * strength
+                        end
                     end
                 end
                 if node.tx <= 3 or node.tx >= self.tilemap.cols - 2 then

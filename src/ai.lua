@@ -60,6 +60,9 @@ function AI.new(enemy, navgraph, patrol)
     self.strafeDir = (enemy.id % 2 == 0) and 1 or -1
     self.strafeTimer = 1.0
     self.dodgeCooldown = 0
+    self.stealCooldown = 0
+    self.echoFleeTimer = 0
+    self.threats = nil
     -- Traversal failure tracking so a broken wall-jump / jump isn't retried forever
     self.clock = 0
     self.avoidEdges = {}
@@ -255,9 +258,21 @@ function AI:chooseState(player, threat, allEnemies, objective)
         return
     end
 
+    if (self.echoFleeTimer or 0) > 0 then
+        if self.state ~= "EVADE" then
+            self.state = "EVADE"
+            self.stateTimer = math.max(self.stateTimer or 0, self.echoFleeTimer)
+            self.repathTimer = 0
+            self.path = nil
+            self.vantageNode = nil
+            self.evadeNode = nil
+        end
+        return
+    end
+
     -- Loose bone priority: nearby enemies break off to steal it before it's taken.
     local bone = (objective and objective.state == "loose") and objective.bone or nil
-    if bone then
+    if bone and (self.stealCooldown or 0) <= 0 then
         local dBone = dist(e.x, e.y, bone.x, bone.y)
         local radius = (self.state == "STEAL") and AI.STEAL_RELEASE_RADIUS or AI.STEAL_RADIUS
         if dBone <= radius then
@@ -392,6 +407,47 @@ function AI:chooseState(player, threat, allEnemies, objective)
     end
 end
 
+function AI:interruptSteal(duration)
+    self.stealCooldown = math.max(self.stealCooldown or 0, duration or 0.8)
+    if self.state == "STEAL" then
+        if self.patrol then
+            self.state = self.engaged and "CHASE" or "PATROL"
+        else
+            self.state = "CHASE"
+        end
+        self.stateTimer = 0.25
+        self.repathTimer = 0
+        self.path = nil
+        self.goalNode = nil
+        self.progressKey = nil
+        self.progressDist = nil
+        self.progressTimer = 0
+    end
+end
+
+-- Bark echo hit: break off stealing, then visibly flee the shockwave for a while.
+function AI:reactToEcho(duration)
+    duration = duration or 1.2
+    self:interruptSteal(duration)
+    self.echoFleeTimer = math.max(self.echoFleeTimer or 0, duration)
+    self.repathTimer = 0
+    self.progressKey = nil
+    self.progressDist = nil
+    self.progressTimer = 0
+    if self.carrier then
+        self.path = nil
+        self.pathIndex = 2
+        self.state = "KEEP_AWAY"
+    elseif self.state ~= "EVADE" then
+        self.state = "EVADE"
+        self.stateTimer = math.max(self.stateTimer or 0, duration)
+        self.path = nil
+        self.pathIndex = 2
+        self.vantageNode = nil
+        self.evadeNode = nil
+    end
+end
+
 -- Path toward the current patrol goal (PATROL) or back into the patrol area
 -- (RETURN). Reuses the same navgraph traversal as combat pathing.
 function AI:recomputePatrolPath(startNode, mvId, avoid)
@@ -454,7 +510,7 @@ function AI:recomputePath(player, allEnemies, objective)
 
     if self.state == "KEEP_AWAY" then
         local avoidPoint = objective and objective.doghouse
-        local kNode, kPath = self.navgraph:findBestKeepAwayNode(e, player, avoid, avoidPoint)
+        local kNode, kPath = self.navgraph:findBestKeepAwayNode(e, player, avoid, avoidPoint, nil, self.threats)
         self.evadeNode = kNode
         self.goalNode = kNode
         if kNode and kPath and #kPath >= 2 then
@@ -497,7 +553,7 @@ function AI:recomputePath(player, allEnemies, objective)
             return
         end
     elseif self.state == "EVADE" then
-        local eNode, ePath = self.navgraph:findBestEvadeNode(e, player, avoid)
+        local eNode, ePath = self.navgraph:findBestEvadeNode(e, player, avoid, self.threats)
         if eNode and ePath then
             self.evadeNode = eNode
             self.goalNode = eNode
@@ -697,8 +753,9 @@ function AI:stepPathFollowing(intent, tilemap)
     return true
 end
 
-function AI:update(dt, player, allEnemies, tilemap, combat, objective)
+function AI:update(dt, player, allEnemies, tilemap, combat, objective, threats)
     local e = self.enemy
+    self.threats = threats
     local intent = {
         moveX = 0,
         moveY = 0,
@@ -718,6 +775,8 @@ function AI:update(dt, player, allEnemies, tilemap, combat, objective)
     self.decisionTimer = self.decisionTimer - dt
     self.repathTimer = self.repathTimer - dt
     self.dodgeCooldown = math.max(0, self.dodgeCooldown - dt)
+    self.stealCooldown = math.max(0, (self.stealCooldown or 0) - dt)
+    self.echoFleeTimer = math.max(0, (self.echoFleeTimer or 0) - dt)
     self.strafeTimer = self.strafeTimer - dt
     self.clock = self.clock + dt
     if self.strafeTimer <= 0 then

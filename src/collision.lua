@@ -17,6 +17,19 @@ local function aabbIntersects(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2)
        and ay1 < (by2 - EPS) and ay2 > (by1 + EPS)
 end
 
+local function overlapsDynamicSolid(tilemap, ax1, ay1, ax2, ay2)
+    local dyn = tilemap and tilemap.dynamicSolids
+    if not dyn then
+        return false
+    end
+    for _, r in ipairs(dyn) do
+        if aabbIntersects(ax1, ay1, ax2, ay2, r.x1, r.y1, r.x2, r.y2) then
+            return true
+        end
+    end
+    return false
+end
+
 function Collision.overlapsSolid(tilemap, x, y, halfW, halfH)
     local ax1, ay1, ax2, ay2 = x - halfW, y - halfH, x + halfW, y + halfH
     local minTx, maxTx, minTy, maxTy = getTileRange(tilemap, ax1, ay1, ax2, ay2)
@@ -28,7 +41,7 @@ function Collision.overlapsSolid(tilemap, x, y, halfW, halfH)
             end
         end
     end
-    return false
+    return overlapsDynamicSolid(tilemap, ax1, ay1, ax2, ay2)
 end
 
 function Collision.clampToTilemap(actor, tilemap)
@@ -42,29 +55,38 @@ function Collision.clampToTilemap(actor, tilemap)
             actor.x + hw,
             actor.y + hh
         )
+        local function resolveSolidBox(bx1, by1, bx2, by2)
+            local ax1, ay1, ax2, ay2 = actor.x - hw, actor.y - hh, actor.x + hw, actor.y + hh
+            if aabbIntersects(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) then
+                local tileCx = (bx1 + bx2) * 0.5
+                local tileCy = (by1 + by2) * 0.5
+                local tileHalfW = (bx2 - bx1) * 0.5
+                local tileHalfH = (by2 - by1) * 0.5
+                local dx = actor.x - tileCx
+                local dy = actor.y - tileCy
+                local overlapX = (hw + tileHalfW) - math.abs(dx)
+                local overlapY = (hh + tileHalfH) - math.abs(dy)
+                if overlapX > 0 and overlapY > 0 then
+                    if overlapX < overlapY then
+                        actor.x = actor.x + ((dx >= 0) and overlapX or -overlapX)
+                    else
+                        actor.y = actor.y + ((dy >= 0) and overlapY or -overlapY)
+                    end
+                end
+            end
+        end
         for ty = minTy, maxTy do
             for tx = minTx, maxTx do
                 local bx1, by1, bx2, by2 = tilemap:getSolidTileAABB(tx, ty)
                 if bx1 then
-                    local ax1, ay1, ax2, ay2 = actor.x - hw, actor.y - hh, actor.x + hw, actor.y + hh
-                    if aabbIntersects(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) then
-                        local tileCx = (bx1 + bx2) * 0.5
-                        local tileCy = (by1 + by2) * 0.5
-                        local tileHalfW = (bx2 - bx1) * 0.5
-                        local tileHalfH = (by2 - by1) * 0.5
-                        local dx = actor.x - tileCx
-                        local dy = actor.y - tileCy
-                        local overlapX = (hw + tileHalfW) - math.abs(dx)
-                        local overlapY = (hh + tileHalfH) - math.abs(dy)
-                        if overlapX > 0 and overlapY > 0 then
-                            if overlapX < overlapY then
-                                actor.x = actor.x + ((dx >= 0) and overlapX or -overlapX)
-                            else
-                                actor.y = actor.y + ((dy >= 0) and overlapY or -overlapY)
-                            end
-                        end
-                    end
+                    resolveSolidBox(bx1, by1, bx2, by2)
                 end
+            end
+        end
+        local dyn = tilemap.dynamicSolids
+        if dyn then
+            for _, r in ipairs(dyn) do
+                resolveSolidBox(r.x1, r.y1, r.x2, r.y2)
             end
         end
     end
@@ -101,6 +123,16 @@ function Collision.resolveTilemap(actor, tilemap, dt, platforms)
                 hitsX[#hitsX + 1] = { bx1 = bx1, by1 = by1, bx2 = bx2, by2 = by2 }
                 if by1 < minHitTop then
                     minHitTop = by1
+                end
+            end
+        end
+    end
+    if tilemap.dynamicSolids then
+        for _, r in ipairs(tilemap.dynamicSolids) do
+            if aabbIntersects(targetX - hw, actor.y - hh, targetX + hw, actor.y + hh, r.x1, r.y1, r.x2, r.y2) then
+                hitsX[#hitsX + 1] = { bx1 = r.x1, by1 = r.y1, bx2 = r.x2, by2 = r.y2 }
+                if r.y1 < minHitTop then
+                    minHitTop = r.y1
                 end
             end
         end
@@ -168,6 +200,23 @@ function Collision.resolveTilemap(actor, tilemap, dt, platforms)
                         actor.vy = 0
                         actor.onCeiling = true
                     end
+                end
+            end
+        end
+    end
+
+    -- Closed dynamic gates / solids behave like full solid tiles
+    if tilemap.dynamicSolids then
+        for _, r in ipairs(tilemap.dynamicSolids) do
+            if aabbIntersects(actor.x - hw, actor.y - hh, actor.x + hw, actor.y + hh, r.x1, r.y1, r.x2, r.y2) then
+                if actor.vy > 0 then
+                    actor.y = math.min(actor.y, r.y1 - hh)
+                    actor.vy = 0
+                    actor.onGround = true
+                elseif actor.vy < 0 then
+                    actor.y = math.max(actor.y, r.y2 + hh)
+                    actor.vy = 0
+                    actor.onCeiling = true
                 end
             end
         end
@@ -362,6 +411,16 @@ function Collision.raycastTiles(tilemap, x1, y1, x2, y2)
     local dx = x2 - x1
     local dy = y2 - y1
     local dist = math.sqrt(dx * dx + dy * dy)
+
+    if tilemap.dynamicSolids then
+        for _, r in ipairs(tilemap.dynamicSolids) do
+            local hit, tHit = rayIntersectsAABB(x1, y1, dx, dy, r.x1, r.y1, r.x2, r.y2)
+            if hit then
+                local tt = tHit or 0
+                return true, x1 + dx * tt, y1 + dy * tt, dist * tt
+            end
+        end
+    end
 
     local function checkTileHit(tx, ty)
         local bx1, by1, bx2, by2 = tilemap:getSolidTileAABB(tx, ty)

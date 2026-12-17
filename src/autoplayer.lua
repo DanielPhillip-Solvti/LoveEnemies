@@ -1,0 +1,783 @@
+local Collision = require("src.collision")
+
+local Autoplayer = {}
+
+local function dist(x1, y1, x2, y2)
+    local dx, dy = x2 - x1, y2 - y1
+    return math.sqrt(dx * dx + dy * dy)
+end
+
+local function sign(v)
+    if v > 0 then return 1 elseif v < 0 then return -1 end
+    return 0
+end
+
+local function hazardAhead(sim, player, dir)
+    if dir == 0 then
+        return false
+    end
+    local hy = player.y
+    for _, h in ipairs(sim.hazards.list) do
+        if h.kind == "bounce" or h.kind == "spike" then
+            local active = sim.hazards:getChannelActive(h)
+            local harmless = false
+            if h.kind == "bounce" then
+                harmless = not active
+            else
+                harmless = (h.channel ~= "")
+                    and not (active and (h.armedTimer or 0) >= 0.35)
+            end
+            if not harmless and h.y >= hy - 20 then
+                local x1 = h.x - h.w * 0.5
+                local x2 = h.x + h.w * 0.5
+                local right = player.x + player.halfW
+                local left = player.x - player.halfW
+                if dir > 0 then
+                    if right > x1 - 72 and left < x2 + 4 then
+                        return true
+                    end
+                else
+                    if left < x2 + 72 and right > x1 - 4 then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local Bot = {}
+Bot.__index = Bot
+
+function Bot.new(sim)
+    local self = setmetatable({}, Bot)
+    self.sim = sim
+    self.player = sim.player
+    self.path = nil
+    self.pathIndex = 1
+    self.pathTimer = 0
+    self.pathTargetX = nil
+    self.pathTargetY = nil
+    self.pathKind = nil
+    self.device = nil
+    self.deviceNode = nil
+    self.devicePath = nil
+    self.barkReleaseWait = 0
+    self.stuckTimer = 0
+    self.lastX = self.player.x
+    self.lastY = self.player.y
+    self.unstickTimer = 0
+    self.pathMode = false
+    self.pathModeKind = nil
+    self.pathModeTimer = 0
+    self.focusEnemy = nil
+    self.focusMode = nil
+    self.focusMission = nil
+    self.clearTimer = 0
+    self.clearEnemy = nil
+    self.clearMission = nil
+    self.gateCheckTimer = 0
+    self.log = {}
+    return self
+end
+
+local function movementIdOf(player)
+    return player and player.movement and player.movement.id or "walk_jump"
+end
+
+local function playerPathTo(sim, tx, ty, maxGoalDist)
+    local nav = sim.navgraph
+    local p = sim.player
+    local mv = movementIdOf(p)
+    local start = nav:findNearestNode(p.x, p.y, mv, true)
+    if not start then
+        return nil, nil, false
+    end
+    local goal = nav:findNearestNode(tx, ty, mv, true)
+    if not goal then
+        return nil, nil, false
+    end
+    local directPath = nav:findPath(start.id, goal.id, mv)
+    local near = dist(goal.x, goal.y, tx, ty) <= (maxGoalDist or 140)
+    if directPath and near then
+        return directPath, goal, true, true
+    end
+    local _, approachPath = nav:findBestApproachNode(start.id, tx, ty, mv)
+    return approachPath or directPath, goal, false, directPath ~= nil
+end
+
+local function blockedByGate(sim)
+    for _, h in ipairs(sim.hazards.list) do
+        if h.kind == "gate" and not h.open and h.channel and h.channel ~= ""
+           and sim.hazards.channelOn[h.channel] ~= true then
+            return true
+        end
+    end
+    return false
+end
+
+local function findDeviceTarget(sim)
+    local nav = sim.navgraph
+    local p = sim.player
+    local mv = movementIdOf(p)
+    local start = nav:findNearestNode(p.x, p.y, mv, true)
+    if not start then
+        return nil
+    end
+    local needed = {}
+    for _, h in ipairs(sim.hazards.list) do
+        if h.kind == "gate" and not h.open and h.channel and h.channel ~= "" then
+            needed[h.channel] = true
+        end
+    end
+    local best = nil
+    for _, h in ipairs(sim.hazards.list) do
+        local kindOk = h.kind == "lever" or h.kind == "echo_sensor" or h.kind == "attack_switch"
+        if kindOk and h.channel and h.channel ~= "" and needed[h.channel]
+           and sim.hazards.channelOn[h.channel] ~= true then
+            local maxReach = 70
+            if h.kind == "echo_sensor" then
+                maxReach = 200
+            elseif h.kind == "attack_switch" then
+                maxReach = 430
+            end
+            local node, path = nav:findBestApproachNode(start.id, h.x, h.y, mv)
+            if node and path and dist(node.x, node.y, h.x, h.y) <= maxReach then
+                local valid = true
+                if h.kind == "attack_switch" then
+                    valid = Collision.hasLineOfSight(sim.tilemap, node.x, node.y, h.x, h.y)
+                end
+                if valid then
+                    local score = dist(p.x, p.y, node.x, node.y)
+                    if not best or score < best.score then
+                        best = {
+                            device = h,
+                            node = node,
+                            path = path,
+                            score = score,
+                            maxReach = maxReach,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+function Bot:computeTarget()
+    local sim = self.sim
+    local obj = sim.objective
+    local p = sim.player
+    if obj.state == "disabled" then
+        local best, bestD = nil, math.huge
+        for _, e in ipairs(sim.enemies) do
+            if e.alive then
+                local d = dist(p.x, p.y, e.x, e.y)
+                if d < bestD then
+                    best, bestD = e, d
+                end
+            end
+        end
+        if best then
+            return { kind = "clear", x = best.x, y = best.y, actor = best, maxGoalDist = 170 }
+        end
+        return nil
+    end
+    if obj.state == "carried" then
+        if obj.holder == p then
+            local dh = obj.doghouse
+            return { kind = "deliver", x = dh.x, y = dh.y, maxGoalDist = 80 }
+        elseif obj.holder then
+            local h = obj.holder
+            return { kind = "attackCarrier", x = h.x, y = h.y, actor = h, maxGoalDist = 180 }
+        end
+    elseif obj.state == "loose" and obj.bone then
+        local b = obj.bone
+        return {
+            kind = "pickup",
+            x = b.x,
+            y = b.y,
+            maxGoalDist = b.onGround and 120 or 400,
+            airborne = not b.onGround,
+        }
+    end
+    return nil
+end
+
+function Bot:chooseAim(sim, mission)
+    local p = sim.player
+    local candidates = {}
+    if mission.kind == "attackCarrier" and mission.actor and mission.actor.alive then
+        candidates[1] = mission.actor
+    end
+    if self.device and not self.deviceDone then
+        local d = self.device
+        if d.kind == "attack_switch" and sim.hazards.channelOn[d.channel] ~= true then
+            return d.x, d.y, true
+        end
+    end
+    for _, e in ipairs(sim.enemies) do
+        if e.alive then
+            candidates[#candidates + 1] = e
+        end
+    end
+    local best, bestD = nil, math.huge
+    for _, e in ipairs(candidates) do
+        local d = dist(p.x, p.y, e.x, e.y)
+        local los = Collision.hasLineOfSight(sim.tilemap, p.x, p.y, e.x, e.y)
+        local score = d - (los and 120 or 0)
+        if d <= 560 and score < bestD then
+            best, bestD = e, score
+        end
+    end
+    if not best then
+        return p.x + p.facing * 40, p.y, false
+    end
+    local d = dist(p.x, p.y, best.x, best.y)
+    local los = Collision.hasLineOfSight(sim.tilemap, p.x, p.y, best.x, best.y)
+    local t = d / math.max(1, p.attack.projectileSpeed or 520)
+    local ax = best.x + (best.vx or 0) * t
+    local ay = best.y + (best.vy or 0) * t
+    return ax, ay, los and p.attackCooldown <= 0 and d <= 620 and (p.attack.id == "ranged" or d <= 64)
+end
+
+function Bot:followPath(dt, path, targetX, targetY)
+    local sim = self.sim
+    local p = sim.player
+    local intent = { moveX = 0, moveY = 0 }
+    if not path then
+        intent.moveX = sign(targetX - p.x)
+        return intent
+    end
+    self.pathIndex = math.min(self.pathIndex or 1, #path)
+    local step = path[self.pathIndex]
+    if step then
+        local node = step.node
+        local d = dist(p.x, p.y, node.x, node.y)
+        local reachR = (node.kind == "platform") and 26 or 18
+        while step and d < reachR do
+            self.pathIndex = self.pathIndex + 1
+            step = path[self.pathIndex]
+            if step then
+                node = step.node
+                d = dist(p.x, p.y, node.x, node.y)
+                reachR = (node.kind == "platform") and 26 or 18
+            end
+        end
+    end
+    if not step then
+        intent.moveX = sign(targetX - p.x)
+        return intent
+    end
+    local node = step.node
+    local edge = step.edge
+    local dx = node.x - p.x
+    local dy = node.y - p.y
+    local mv = p.movement
+    local edgeType = edge and edge.type or nil
+
+    if math.abs(dx) > 8 then
+        intent.moveX = sign(dx)
+    elseif math.abs(targetX - p.x) > 12 and math.abs(dy) < 26 then
+        intent.moveX = sign(targetX - p.x)
+    end
+
+    local canGroundJump = p.onGround or (p.coyoteTimer or 0) > 0
+    local airJumps = p.airJumpsLeft or 0
+    if edgeType == "jump" or edgeType == "double_jump" or edgeType == "wall_jump" then
+        if canGroundJump then
+            intent.jumpPressed = true
+            intent.jumpHeld = true
+        elseif edgeType == "double_jump" and airJumps > 0 and p.vy > -25 then
+            intent.jumpPressed = true
+            intent.jumpHeld = true
+        elseif dy < -12 and airJumps > 0 and p.vy > -25 then
+            intent.jumpPressed = true
+            intent.jumpHeld = true
+        elseif (p.onWallLeft or p.onWallRight or (p.wallCoyoteTimer or 0) > 0) then
+            intent.jumpPressed = true
+            intent.jumpHeld = true
+        end
+    elseif dy < -20 and canGroundJump then
+        intent.jumpPressed = true
+        intent.jumpHeld = true
+    elseif not p.onGround and dy < -16 and airJumps > 0 and p.vy > -25 then
+        intent.jumpPressed = true
+        intent.jumpHeld = true
+    end
+    if intent.jumpPressed or (not p.onGround and p.vy < 0 and (dy < -10 or edgeType == "jump" or edgeType == "double_jump" or edgeType == "wall_jump")) then
+        intent.jumpHeld = true
+    end
+    if edgeType == "drop" and p.onGround and p.standingOnOneWay and math.abs(dx) < 12 and dy > 16 then
+        intent.dropPressed = true
+    end
+
+    if mv and not mv.canWalk and not mv.canFly and p.onGround and math.abs(dx) > 6 then
+        intent.moveX = sign(dx)
+    end
+    return intent
+end
+
+function Bot:update(dt)
+    local sim = self.sim
+    local p = sim.player
+    local intent = {
+        moveX = 0,
+        moveY = 0,
+        jumpPressed = false,
+        jumpHeld = false,
+        attackPressed = false,
+        aimX = p.x + p.facing * 40,
+        aimY = p.y,
+        barkHeld = false,
+        interact = false,
+    }
+    if not p.alive then
+        return intent
+    end
+
+    local obj = sim.objective
+    local mission = self:computeTarget()
+    local nav = sim.navgraph
+    local mv = movementIdOf(p)
+
+    if not mission then
+        return intent
+    end
+
+    -- Device repair step when a closed gate blocks the objective route.
+    if self.device and self.deviceDone then
+        self.device = nil
+        self.deviceNode = nil
+        self.devicePath = nil
+        self.path = nil
+        self.deviceDone = false
+    end
+    if self.device and sim.hazards.channelOn[self.device.channel] == true then
+        self.device = nil
+        self.deviceNode = nil
+        self.devicePath = nil
+        self.path = nil
+        self.gateCheckTimer = 0
+    end
+
+    if not self.device and not mission.airborne then
+        self.gateCheckTimer = self.gateCheckTimer - dt
+        if self.gateCheckTimer <= 0 then
+            self.gateCheckTimer = 0.25
+            local _, _, ok, directReachable = playerPathTo(sim, mission.x, mission.y, mission.maxGoalDist)
+            if not ok and not directReachable and blockedByGate(sim) then
+                local pick = findDeviceTarget(sim)
+                if pick then
+                    self.log[#self.log + 1] = string.format("%.2fs pick %s ch=%s at %.0f,%.0f node %.0f,%.0f",
+                        sim.elapsed, pick.device.kind, tostring(pick.device.channel),
+                        pick.device.x, pick.device.y, pick.node.x, pick.node.y)
+                    self.device = pick.device
+                    self.deviceNode = pick.node
+                    self.devicePath = pick.path
+                    self.path = nil
+                    self.pathTimer = 0
+                    self.pathIndex = 1
+                    self.gateCheckTimer = 0
+                end
+            end
+        end
+    end
+    if self.device then
+        mission = { kind = "device", x = self.device.x, y = self.device.y }
+    end
+
+    -- Combat focus selection. A human clears nearby enemies before picking up
+    -- a loose bone, then kites at range while shooting; this avoids the
+    -- drop -> instant-regrab -> drop damage loop.
+    local focus = nil
+    local combatMode = nil
+    if not self.device then
+        if mission.kind == "pickup" and sim.objective.bone then
+            local b = sim.objective.bone
+            local best, bestD = nil, math.huge
+            for _, e in ipairs(sim.enemies) do
+                if e.alive then
+                    local dToBone = dist(e.x, e.y, b.x, b.y)
+                    local dToP = dist(p.x, p.y, e.x, e.y)
+                    local los = Collision.hasLineOfSight(sim.tilemap, p.x, p.y, e.x, e.y)
+                    if los and (dToBone <= 200 or dToP <= 170) then
+                        if dToP < bestD then
+                            best, bestD = e, dToP
+                        end
+                    end
+                end
+            end
+            if best and self.clearEnemy ~= best or (best and self.clearTimer < 2.5) then
+                if best then
+                    focus = best
+                    combatMode = "clear"
+                end
+            end
+        elseif mission.kind == "attackCarrier" and mission.actor and mission.actor.alive then
+            local carrier = mission.actor
+            local cd = dist(p.x, p.y, carrier.x, carrier.y)
+            local cLos = Collision.hasLineOfSight(sim.tilemap, p.x, p.y, carrier.x, carrier.y)
+            local nearThreat, nearD = nil, math.huge
+            for _, e in ipairs(sim.enemies) do
+                if e.alive and e ~= carrier then
+                    local d = dist(p.x, p.y, e.x, e.y)
+                    if d <= 250 and d < nearD
+                       and Collision.hasLineOfSight(sim.tilemap, p.x, p.y, e.x, e.y) then
+                        nearThreat, nearD = e, d
+                    end
+                end
+            end
+            if nearThreat then
+                focus = nearThreat
+                combatMode = "clear"
+            elseif cLos and cd <= 700 then
+                focus = carrier
+            else
+                local best, bestD = nil, math.huge
+                for _, e in ipairs(sim.enemies) do
+                    if e.alive then
+                        local d = dist(p.x, p.y, e.x, e.y)
+                        if d <= 420 and d < bestD
+                           and Collision.hasLineOfSight(sim.tilemap, p.x, p.y, e.x, e.y) then
+                            best, bestD = e, d
+                        end
+                    end
+                end
+                focus = best
+            end
+        elseif mission.kind == "deliver" then
+            local best, bestD = nil, math.huge
+            for _, e in ipairs(sim.enemies) do
+                if e.alive then
+                    local d = dist(p.x, p.y, e.x, e.y)
+                    if d <= 420 and d < bestD
+                       and Collision.hasLineOfSight(sim.tilemap, p.x, p.y, e.x, e.y) then
+                        best, bestD = e, d
+                    end
+                end
+            end
+            focus = best
+        elseif mission.kind == "clear" then
+            focus = mission.actor
+            combatMode = "clear"
+        end
+    end
+
+    -- Commit to one target until it dies or leaves sight/range so shots are
+    -- not split across several dodging enemies. Objective priority targets
+    -- (the carrier, or a reopened bone) always take over.
+    if not self.device then
+        local prev = self.focusEnemy
+        local keep = false
+        if prev and prev.alive and self.focusMission == mission.kind then
+            local plos = Collision.hasLineOfSight(sim.tilemap, p.x, p.y, prev.x, prev.y)
+            local pd = dist(p.x, p.y, prev.x, prev.y)
+            if mission.kind == "pickup" then
+                local b = sim.objective.bone
+                if plos and (pd <= 220 or (b and dist(prev.x, prev.y, b.x, b.y) <= 260)) then
+                    keep = true
+                end
+            elseif plos and pd <= ((mission.kind == "attackCarrier") and 700 or 600) then
+                keep = true
+            end
+        end
+        if mission.kind == "attackCarrier" and mission.actor and focus == mission.actor and prev ~= mission.actor then
+            keep = false
+        end
+        if keep then
+            focus = prev
+            combatMode = self.focusMode
+        else
+            self.focusEnemy = focus
+            self.focusMode = combatMode
+            self.focusMission = focus and mission.kind or nil
+        end
+    else
+        self.focusEnemy = nil
+        self.focusMode = nil
+        self.focusMission = nil
+    end
+
+    -- Cap how long the bot tries to clear a dodging enemy before moving on;
+    -- otherwise projectile-jumping enemies can stall the whole run.
+    if self.clearMission ~= mission.kind then
+        self.clearMission = mission.kind
+        self.clearEnemy = nil
+        self.clearTimer = 0
+    end
+    if combatMode == "clear" and focus then
+        if self.clearEnemy ~= focus then
+            self.clearEnemy = focus
+            self.clearTimer = 0
+        end
+        self.clearTimer = self.clearTimer + dt
+        if self.clearTimer > 2.5 then
+            combatMode = nil
+        end
+    elseif not focus then
+        self.clearEnemy = nil
+        self.clearTimer = 0
+    end
+
+    -- Vertical traversal mode: when the objective (or the player after a
+    -- knockback) is on a different level, follow navgraph waypoints up/down
+    -- platforms instead of only ground-running.
+    local usePathMode = false
+    if combatMode ~= "clear" then
+        if self.pathMode and self.pathModeKind ~= mission.kind then
+            self.pathMode = false
+        end
+        if self.pathMode then
+            local targetAbove = mission.y and mission.y < p.y - 35
+            local farX = mission.x and math.abs(mission.x - p.x) > 420
+            if not targetAbove or farX or dist(p.x, p.y, mission.x, mission.y) < 36 then
+                self.pathMode = false
+            end
+        end
+        local canShootFromHere = (mission.kind == "attackCarrier" and focus == mission.actor)
+            and focus and dist(p.x, p.y, focus.x, focus.y) <= 700
+            and Collision.hasLineOfSight(sim.tilemap, p.x, p.y, focus.x, focus.y)
+        if not self.pathMode and not canShootFromHere and mission.y and mission.y < p.y - 70
+           and math.abs((mission.x or p.x) - p.x) < 320 then
+            self.pathMode = true
+            self.pathModeKind = mission.kind
+            self.pathModeTimer = 0
+            self.path = nil
+            self.pathTargetX = nil
+            self.pathTargetY = nil
+        end
+        if self.pathMode then
+            self.pathModeTimer = self.pathModeTimer - dt
+            local movedTarget = (not self.pathTargetX)
+                or dist(mission.x, mission.y, self.pathTargetX, self.pathTargetY) > 50
+            if not self.path or self.pathModeTimer <= 0 or movedTarget then
+                local path = playerPathTo(sim, mission.x, mission.y, mission.maxGoalDist or 140)
+                self.path = path
+                if path and #path > 1 then
+                    self.pathIndex = 2
+                else
+                    self.pathIndex = 1
+                end
+                self.pathModeTimer = 0.3
+                self.pathTargetX, self.pathTargetY = mission.x, mission.y
+            end
+            usePathMode = true
+        end
+    else
+        self.pathMode = false
+    end
+
+    -- Ground-run movement: walk toward the mission (or kite around a target
+    -- enemy) and jump over solid obstacles.
+    local dx = mission.x - p.x
+    local dir = (math.abs(dx) > 6) and sign(dx) or 0
+    local wantJumpAtWall = true
+    if usePathMode then
+        local follow = self:followPath(dt, self.path, mission.x, mission.y)
+        intent.moveX = follow.moveX
+        intent.moveY = follow.moveY
+        intent.jumpPressed = follow.jumpPressed
+        intent.jumpHeld = follow.jumpHeld
+        intent.dropPressed = follow.dropPressed
+        dir = 0
+        wantJumpAtWall = false
+    elseif combatMode == "clear" and focus and focus.alive then
+        local e = focus
+        local d = dist(p.x, p.y, e.x, e.y)
+        local away = (e.x >= p.x) and -1 or 1
+        local want = 0
+        if d < 250 then
+            want = away
+        elseif d > 340 then
+            want = -away
+        end
+        if want ~= 0 then
+            local probeX = p.x + want * (p.halfW + 7)
+            local blocked = Collision.overlapsSolid(sim.tilemap, probeX, p.y, p.halfW * 0.55, p.halfH * 0.9)
+            if blocked then
+                if d < 150 then
+                    -- Cornered: hop over the enemy toward open ground.
+                    intent.jumpPressed = true
+                    intent.jumpHeld = true
+                    want = -away
+                    wantJumpAtWall = false
+                else
+                    want = 0
+                end
+            end
+        end
+        dir = want
+    end
+    if not usePathMode then
+        intent.moveX = dir
+        if dir ~= 0 and wantJumpAtWall then
+            local danger = hazardAhead(sim, p, dir)
+            if danger then
+                if p.onGround or (p.coyoteTimer or 0) > 0 then
+                    intent.jumpPressed = true
+                    intent.jumpHeld = true
+                elseif (p.airJumpsLeft or 0) > 0 and p.vy > 10 then
+                    intent.jumpPressed = true
+                    intent.jumpHeld = true
+                end
+                if p.vy < 120 then
+                    intent.jumpHeld = true
+                end
+            end
+            local probeX = p.x + dir * (p.halfW + 7)
+            local blocked = Collision.overlapsSolid(sim.tilemap, probeX, p.y, p.halfW * 0.55, p.halfH * 0.9)
+            if blocked then
+                if p.onGround or (p.coyoteTimer or 0) > 0 then
+                    intent.jumpPressed = true
+                    intent.jumpHeld = true
+                elseif (p.airJumpsLeft or 0) > 0 and p.vy > -30 then
+                    intent.jumpPressed = true
+                    intent.jumpHeld = true
+                end
+                if p.vy < 150 then
+                    intent.jumpHeld = true
+                end
+            end
+        end
+        if mission.y and mission.y < p.y - 40 and p.onGround and math.abs(dx) < 70 then
+            intent.jumpPressed = true
+            intent.jumpHeld = true
+        end
+        if mission.y and mission.y > p.y + 40 and p.onGround
+           and math.abs(mission.x - p.x) < 16 and p.standingOnOneWay then
+            intent.dropPressed = true
+        end
+    end
+
+    -- Local stuck recovery: hop in place.
+    local moved = dist(p.x, p.y, self.lastX, self.lastY)
+    if moved < 12 * dt then
+        self.stuckTimer = self.stuckTimer + dt
+    else
+        self.stuckTimer = 0
+    end
+    self.lastX, self.lastY = p.x, p.y
+    if self.stuckTimer > 0.8 and not (self.device and self.device.kind == "echo_sensor") then
+        self.stuckTimer = 0
+        self.pathTimer = 0
+        self.unstickTimer = 0.25
+        intent.jumpPressed = true
+        intent.jumpHeld = true
+    end
+    if self.unstickTimer and self.unstickTimer > 0 then
+        self.unstickTimer = self.unstickTimer - dt
+        intent.jumpPressed = true
+        intent.jumpHeld = true
+    end
+
+    -- Device actions.
+    if self.device then
+        local dev = self.device
+        local dDev = dist(p.x, p.y, dev.x, dev.y)
+        if dev.kind == "lever" then
+            local lever = sim.hazards:findNearbyLever(p)
+            if lever and lever.channel == dev.channel and sim.hazards.channelOn[dev.channel] ~= true then
+                intent.interact = true
+            elseif dDev < 72 then
+                intent.moveX = sign(dev.x - p.x)
+            end
+        elseif dev.kind == "echo_sensor" then
+            if sim.hazards.channelOn[dev.channel] ~= true then
+                if self.barkReleaseWait > 0 then
+                    self.barkReleaseWait = self.barkReleaseWait - dt
+                    intent.moveX = 0
+                    intent.jumpPressed = false
+                    intent.jumpHeld = false
+                elseif dDev <= 195 then
+                    intent.moveX = 0
+                    if sim.bark:getCharge() >= 0.96 then
+                        intent.barkHeld = false
+                        self.barkReleaseWait = 0.55
+                    else
+                        intent.barkHeld = true
+                    end
+                end
+            end
+        elseif dev.kind == "attack_switch" then
+            if sim.hazards.channelOn[dev.channel] ~= true then
+                local hasLOS = Collision.hasLineOfSight(sim.tilemap, p.x, p.y, dev.x, dev.y)
+                if hasLOS and dDev <= 470 then
+                    intent.aimX = dev.x
+                    intent.aimY = dev.y
+                    if p.attackCooldown <= 0 then
+                        intent.attackPressed = true
+                    end
+                end
+            end
+        end
+    end
+
+    -- Combat aiming for non-device missions (and the carrier reflex).
+    if not self.device then
+        if focus and focus.alive then
+            local fd = dist(p.x, p.y, focus.x, focus.y)
+            local los = Collision.hasLineOfSight(sim.tilemap, p.x, p.y, focus.x, focus.y)
+            local t = fd / math.max(1, p.attack.projectileSpeed or 520)
+            intent.aimX = focus.x + (focus.vx or 0) * t
+            local ay = focus.y + (focus.vy or 0) * t
+            if (not focus.onGround) and focus.movement and not focus.movement.canFly then
+                ay = ay + 0.5 * 1150 * t * t
+            end
+            intent.aimY = ay
+            if los and p.attackCooldown <= 0 and fd <= 620
+               and (p.attack.id == "ranged" or fd <= 64) then
+                intent.attackPressed = true
+            end
+        else
+            local ax, ay, shouldAttack = self:chooseAim(sim, mission)
+            intent.aimX = ax
+            intent.aimY = ay
+            if shouldAttack then
+                intent.attackPressed = true
+            end
+        end
+    end
+
+    -- Dodge incoming enemy projectiles with a jump (or air jump).
+    for _, proj in ipairs(sim.combat.projectiles) do
+        if proj.alive and proj.team ~= p.team then
+            local rx = p.x - proj.x
+            local ry = p.y - proj.y
+            -- Relative velocity accounts for the bot's own movement (enemy
+            -- shots are aimed ahead of a moving player).
+            local rvx = (p.vx or 0) - proj.vx
+            local rvy = (p.vy or 0) - proj.vy
+            local speedSq = rvx * rvx + rvy * rvy
+            if speedSq > 1 then
+                local t = -(rx * rvx + ry * rvy) / speedSq
+                if t > 0 and t < 0.5 then
+                    local cx = rx + rvx * t
+                    local cy = ry + rvy * t
+                    if math.sqrt(cx * cx + cy * cy) < p.halfW + proj.radius + 18 then
+                        if p.onGround or (p.coyoteTimer or 0) > 0 then
+                            intent.jumpPressed = true
+                            intent.jumpHeld = true
+                        elseif (p.airJumpsLeft or 0) > 0 and p.vy > 20 then
+                            intent.jumpPressed = true
+                            intent.jumpHeld = true
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    self.lastMissionKind = mission.kind
+    self.lastFocus = focus
+    return intent
+end
+
+function Autoplayer.new(sim)
+    return Bot.new(sim)
+end
+
+return Autoplayer

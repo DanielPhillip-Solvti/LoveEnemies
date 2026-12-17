@@ -26,6 +26,62 @@ local WATER_MOTION_IMPULSE_SCALE = 0.012
 local WATER_MOTION_IMPULSE_MAX = 6
 local WATER_MOTION_REACH = 14
 
+Hazards.CHANNELS = { "A", "B", "C", "D" }
+Hazards.CHANNEL_COLORS = {
+    A = { 0.98, 0.45, 0.42 },
+    B = { 0.44, 0.76, 1.00 },
+    C = { 0.42, 0.92, 0.62 },
+    D = { 1.00, 0.84, 0.36 },
+}
+Hazards.TELEGRAPH_TIME = 0.35
+Hazards.BOUNCE_TURN_SPEED = 220
+Hazards.INTERACT_RANGE = 56
+Hazards.ECHO_COOLDOWN = 0.75
+Hazards.ATTACK_SWITCH_COOLDOWN = 0.45
+
+local CHANNEL_LOOKUP = {}
+for _, ch in ipairs(Hazards.CHANNELS) do
+    CHANNEL_LOOKUP[ch] = true
+end
+
+local function normalizeChannel(value, fallback)
+    if type(value) == "string" then
+        local up = value:upper()
+        if CHANNEL_LOOKUP[up] then
+            return up
+        end
+        if value == "" then
+            return ""
+        end
+    end
+    return fallback or ""
+end
+
+local function normalizeAngle(value, fallback)
+    local base = (type(value) == "number") and value or (fallback or 0)
+    local a = base % 360
+    if a < 0 then a = a + 360 end
+    return a
+end
+
+local function rotateToward(current, target, maxStep)
+    current = normalizeAngle(current, 0)
+    target = normalizeAngle(target, 0)
+    local diff = ((target - current + 180) % 360) - 180
+    if math.abs(diff) <= maxStep then
+        return target
+    end
+    local nextAngle = current + (diff > 0 and maxStep or -maxStep)
+    nextAngle = nextAngle % 360
+    if nextAngle < 0 then nextAngle = nextAngle + 360 end
+    return nextAngle
+end
+
+local function channelColor(h)
+    local c = Hazards.CHANNEL_COLORS[h.channel]
+    return c or { 0.75, 0.78, 0.85 }
+end
+
 local function clamp(value, lo, hi)
     if value < lo then return lo end
     if value > hi then return hi end
@@ -111,14 +167,17 @@ function Hazards.normalizeConfig(cfg, worldW, worldH)
     worldH = worldH or DEFAULT_BOUND
 
     if cfg.kind == "bounce" then
+        local angle = normalizeAngle(cfg.angle, 270)
         return {
             kind = "bounce",
             x = clamp(numberOr(cfg.x, worldW * 0.5), 0, worldW),
             y = clamp(numberOr(cfg.y, worldH * 0.5), 0, worldH),
             w = clamp(numberOr(cfg.w, 96), 16, 512),
             h = clamp(numberOr(cfg.h, 16), 8, 128),
-            angle = numberOr(cfg.angle, 270) % 360,
+            angle = angle,
+            redirectAngle = normalizeAngle(cfg.redirectAngle, angle),
             strength = clamp(numberOr(cfg.strength, 900), 100, 2400),
+            channel = normalizeChannel(cfg.channel, ""),
         }
     elseif cfg.kind == "spike" then
         return {
@@ -128,6 +187,33 @@ function Hazards.normalizeConfig(cfg, worldW, worldH)
             w = clamp(numberOr(cfg.w, 64), 16, 512),
             h = clamp(numberOr(cfg.h, 16), 8, 128),
             damage = clamp(numberOr(cfg.damage, 20), 0, 200),
+            channel = normalizeChannel(cfg.channel, ""),
+        }
+    elseif cfg.kind == "gate" then
+        return {
+            kind = "gate",
+            x = clamp(numberOr(cfg.x, worldW * 0.5), 0, worldW),
+            y = clamp(numberOr(cfg.y, worldH * 0.5), 0, worldH),
+            w = clamp(numberOr(cfg.w, 32), 8, 512),
+            h = clamp(numberOr(cfg.h, 96), 8, 512),
+            channel = normalizeChannel(cfg.channel, "A"),
+        }
+    elseif cfg.kind == "lever" or cfg.kind == "plate" or cfg.kind == "echo_sensor" or cfg.kind == "attack_switch" then
+        local dw, dh = 28, 36
+        if cfg.kind == "plate" then
+            dw, dh = 64, 12
+        elseif cfg.kind == "echo_sensor" then
+            dw, dh = 28, 28
+        elseif cfg.kind == "attack_switch" then
+            dw, dh = 28, 28
+        end
+        return {
+            kind = cfg.kind,
+            x = clamp(numberOr(cfg.x, worldW * 0.5), 0, worldW),
+            y = clamp(numberOr(cfg.y, worldH * 0.5), 0, worldH),
+            w = clamp(numberOr(cfg.w, dw), 8, 256),
+            h = clamp(numberOr(cfg.h, dh), 8, 256),
+            channel = normalizeChannel(cfg.channel, "A"),
         }
     elseif cfg.kind == "water" then
         local out = {
@@ -242,9 +328,157 @@ function Hazards:setConfigs(configs)
                 norm.samples = self:buildSamples(norm)
                 norm.inside = {}
             end
+            norm.id = #self.list + 1
             self.list[#self.list + 1] = norm
         end
     end
+    self.latched = {}
+    self.plateAny = {}
+    self.channelOn = {}
+    self.lastActors = nil
+    self.geometryChanged = false
+    self:reset()
+end
+
+function Hazards:isActuator(kind)
+    return kind == "bounce" or kind == "spike" or kind == "gate"
+end
+
+function Hazards:getChannelActive(h)
+    if not h.channel or h.channel == "" then
+        return true
+    end
+    return self.channelOn[h.channel] == true
+end
+
+function Hazards:rectOf(h, pad)
+    pad = pad or 0
+    return h.x - h.w * 0.5 - pad, h.y - h.h * 0.5 - pad,
+        h.x + h.w * 0.5 + pad, h.y + h.h * 0.5 + pad
+end
+
+function Hazards:rectOverlapsActors(h, pad)
+    local x0, y0, x1, y1 = self:rectOf(h, pad or 1)
+    for _, a in ipairs(self.lastActors or {}) do
+        if a.alive and (a.x + a.halfW) > x0 and (a.x - a.halfW) < x1
+           and (a.y + a.halfH) > y0 and (a.y - a.halfH) < y1 then
+            return true
+        end
+    end
+    return false
+end
+
+function Hazards:refreshChannels()
+    local prev = self.channelOn or {}
+    local nextOn = {}
+    for _, ch in ipairs(Hazards.CHANNELS) do
+        nextOn[ch] = (self.latched[ch] == true) or (self.plateAny[ch] == true)
+    end
+    self.channelOn = nextOn
+    for _, h in ipairs(self.list) do
+        if h.kind == "gate" then
+            local desiredOpen = false
+            if h.channel ~= "" then
+                desiredOpen = nextOn[h.channel] == true
+            end
+            if h.open and not desiredOpen and self:rectOverlapsActors(h, 1) then
+                -- Never crush an actor: refuse to close while someone is inside.
+                desiredOpen = true
+            end
+            if h.open ~= desiredOpen then
+                h.open = desiredOpen
+                self.geometryChanged = true
+            end
+        end
+    end
+    if prev ~= nextOn then
+        for _, h in ipairs(self.list) do
+            if h.kind == "lever" and h.channel ~= "" then
+                h.latchedVisual = self.latched[h.channel] == true
+            end
+        end
+    end
+end
+
+function Hazards:toggleChannel(ch)
+    if not CHANNEL_LOOKUP[ch] then
+        return
+    end
+    self.latched[ch] = not self.latched[ch]
+    self:refreshChannels()
+end
+
+function Hazards:syncSolids(tilemap)
+    if not tilemap then
+        return
+    end
+    local solids = {}
+    for _, h in ipairs(self.list) do
+        if h.kind == "gate" and not h.open then
+            local x0, y0, x1, y1 = self:rectOf(h)
+            solids[#solids + 1] = { x1 = x0, y1 = y0, x2 = x1, y2 = y1, gate = h }
+        end
+    end
+    tilemap.dynamicSolids = solids
+end
+
+function Hazards:consumeGeometryChanged()
+    local changed = self.geometryChanged
+    self.geometryChanged = false
+    return changed
+end
+
+function Hazards:findNearbyLever(actor)
+    if not actor or not actor.alive then
+        return nil
+    end
+    local best, bestD = nil, Hazards.INTERACT_RANGE
+    for _, h in ipairs(self.list) do
+        if h.kind == "lever" and h.channel ~= "" then
+            local x0, y0, x1, y1 = self:rectOf(h)
+            local px = clamp(actor.x, x0, x1)
+            local py = clamp(actor.y, y0, y1)
+            local dx, dy = actor.x - px, actor.y - py
+            local d = math.sqrt(dx * dx + dy * dy)
+            if d <= bestD then
+                bestD = d
+                best = h
+            end
+        end
+    end
+    return best
+end
+
+function Hazards:interact(actor)
+    local lever = self:findNearbyLever(actor)
+    if not lever then
+        return nil
+    end
+    self:toggleChannel(lever.channel)
+    lever.flash = 0.25
+    return lever
+end
+
+function Hazards:triggerEchoFront(cx, cy, radius, prevRadius)
+    local count = 0
+    local prevR = prevRadius or 0
+    for _, h in ipairs(self.list) do
+        if h.kind == "echo_sensor" and h.channel ~= "" and (h.cooldown or 0) <= 0 then
+            local dx, dy = h.x - cx, h.y - cy
+            local d = math.sqrt(dx * dx + dy * dy)
+            local crossed = (d <= radius) and (d > prevR or (d <= 0.001 and prevR <= 0.001))
+            if crossed then
+                self.latched[h.channel] = not self.latched[h.channel]
+                h.cooldown = Hazards.ECHO_COOLDOWN
+                h.flash = 0.35
+                count = count + 1
+            end
+        end
+    end
+    if count > 0 then
+        self:refreshChannels()
+    end
+    return count
 end
 
 function Hazards:buildSamples(water)
@@ -277,15 +511,37 @@ function Hazards:buildSamples(water)
 end
 
 function Hazards:reset()
+    self.latched = {}
+    self.plateAny = {}
+    self.channelOn = {}
+    self.lastActors = nil
+    for _, ch in ipairs(Hazards.CHANNELS) do
+        self.channelOn[ch] = false
+    end
     for _, h in ipairs(self.list) do
+        h.cooldown = 0
+        h.flash = 0
         if h.kind == "water" then
             for _, s in ipairs(h.samples) do
                 s.y = s.baseY
                 s.vy = 0
             end
             h.inside = {}
+        elseif h.kind == "bounce" then
+            h.curAngle = normalizeAngle(h.angle, 270)
+        elseif h.kind == "spike" then
+            h.armedTimer = (h.channel == "") and Hazards.TELEGRAPH_TIME or 0
+        elseif h.kind == "gate" then
+            h.open = false
+        elseif h.kind == "plate" then
+            h.pressed = false
+        elseif h.kind == "lever" then
+            h.latchedVisual = false
         end
     end
+    -- Keep the current geometry flag clear on a full reset; callers rebuild nav.
+    self:refreshChannels()
+    self.geometryChanged = false
 end
 
 function Hazards:splashAt(h, actor, entering)
@@ -374,40 +630,119 @@ function Hazards:isPointInWater(x, y)
     return false
 end
 
+function Hazards:applyAttackContacts(combat)
+    if not combat then
+        return
+    end
+    for _, h in ipairs(self.list) do
+        if h.kind == "attack_switch" and h.channel ~= "" and (h.cooldown or 0) <= 0 then
+            local x0, y0, x1, y1 = self:rectOf(h, 2)
+            local hit = false
+            for _, p in ipairs(combat.projectiles or {}) do
+                if p.alive and p.team == "player"
+                   and (p.x + p.radius) > x0 and (p.x - p.radius) < x1
+                   and (p.y + p.radius) > y0 and (p.y - p.radius) < y1 then
+                    p.alive = false
+                    hit = true
+                    break
+                end
+            end
+            if not hit then
+                for _, sw in ipairs(combat.meleeSwings or {}) do
+                    if sw.alive and sw.team == "player"
+                       and (sw.x + sw.halfW) > x0 and (sw.x - sw.halfW) < x1
+                       and (sw.y + sw.halfH) > y0 and (sw.y - sw.halfH) < y1 then
+                        sw.hitDevices = sw.hitDevices or {}
+                        if not sw.hitDevices[h.id] then
+                            sw.hitDevices[h.id] = true
+                            hit = true
+                        end
+                    end
+                end
+            end
+            if hit then
+                self:toggleChannel(h.channel)
+                h.cooldown = Hazards.ATTACK_SWITCH_COOLDOWN
+                h.flash = 0.3
+            end
+        end
+    end
+end
+
 function Hazards:applyContacts(actors, combat)
+    actors = actors or {}
+    self.lastActors = actors
+
+    -- Pressure plates: momentary channel input while any living actor stands on them.
+    local plateAny = {}
+    for _, h in ipairs(self.list) do
+        if h.kind == "plate" then
+            local x0, y0, x1, y1 = self:rectOf(h, 1)
+            local pressed = false
+            for _, a in ipairs(actors) do
+                if a.alive
+                   and (a.x + a.halfW) > x0 and (a.x - a.halfW) < x1
+                   and (a.y + a.halfH) > y0 and (a.y - a.halfH) < y1 then
+                    pressed = true
+                    break
+                end
+            end
+            h.pressed = pressed
+            if pressed and h.channel ~= "" then
+                plateAny[h.channel] = true
+            end
+        end
+    end
+    self.plateAny = plateAny
+    self:refreshChannels()
+
+    self:applyAttackContacts(combat)
+
     for _, h in ipairs(self.list) do
         if h.kind == "bounce" or h.kind == "spike" then
             local x0 = h.x - h.w * 0.5
             local x1 = h.x + h.w * 0.5
             local y0 = h.y - h.h * 0.5
             local y1 = h.y + h.h * 0.5
-            for _, a in ipairs(actors) do
-                if a.alive then
-                    local overlaps = (a.x + a.halfW) > x0 and (a.x - a.halfW) < x1
-                        and (a.y + a.halfH) > y0 and (a.y - a.halfH) < y1
-                    if overlaps then
-                        if h.kind == "bounce" then
-                            if (a.bounceCooldown or 0) <= 0 then
-                                local ang = math.rad(h.angle or 270)
-                                a.vx = math.cos(ang) * h.strength
-                                a.vy = math.sin(ang) * h.strength
-                                a.onGround = false
-                                a.onCeiling = false
-                                a.standingPlatform = nil
-                                a.standingOnOneWay = false
-                                a.coyoteTimer = 0
-                                a.bounceCooldown = 0.18
+            local active = self:getChannelActive(h)
+            local angle = h.angle or 270
+            if h.kind == "bounce" and h.channel ~= "" then
+                angle = h.curAngle or h.angle or 270
+            end
+            local harmlessSpike = h.kind == "spike" and h.channel ~= ""
+                and not (active and (h.armedTimer or 0) >= Hazards.TELEGRAPH_TIME)
+            if h.kind == "bounce" and not active then
+                harmlessSpike = true
+            end
+            if not harmlessSpike then
+                for _, a in ipairs(actors) do
+                    if a.alive then
+                        local overlaps = (a.x + a.halfW) > x0 and (a.x - a.halfW) < x1
+                            and (a.y + a.halfH) > y0 and (a.y - a.halfH) < y1
+                        if overlaps then
+                            if h.kind == "bounce" then
+                                if (a.bounceCooldown or 0) <= 0 then
+                                    local ang = math.rad(angle)
+                                    a.vx = math.cos(ang) * h.strength
+                                    a.vy = math.sin(ang) * h.strength
+                                    a.onGround = false
+                                    a.onCeiling = false
+                                    a.standingPlatform = nil
+                                    a.standingOnOneWay = false
+                                    a.coyoteTimer = 0
+                                    a.bounceCooldown = 0.18
+                                end
+                            elseif (a.hazardCooldown or 0) <= 0 then
+                                local nx, ny = a.x - h.x, a.y - h.y
+                                local len = math.sqrt(nx * nx + ny * ny)
+                                if len < 0.001 then
+                                    nx, ny = 0, -1
+                                else
+                                    nx, ny = nx / len, ny / len
+                                end
+                                Combat.applyDamage(a, h.damage, nx, ny, 180)
+                                a.hazardCooldown = 0.7
                             end
-                        elseif (a.hazardCooldown or 0) <= 0 then
-                            local nx, ny = a.x - h.x, a.y - h.y
-                            local len = math.sqrt(nx * nx + ny * ny)
-                            if len < 0.001 then
-                                nx, ny = 0, -1
-                            else
-                                nx, ny = nx / len, ny / len
-                            end
-                            Combat.applyDamage(a, h.damage, nx, ny, 180)
-                            a.hazardCooldown = 0.7
                         end
                     end
                 end
@@ -418,7 +753,27 @@ end
 
 function Hazards:update(dt)
     for _, h in ipairs(self.list) do
-        if h.kind == "water" then
+        if h.cooldown and h.cooldown > 0 then
+            h.cooldown = math.max(0, h.cooldown - dt)
+        end
+        if h.flash and h.flash > 0 then
+            h.flash = math.max(0, h.flash - dt)
+        end
+        if h.kind == "spike" then
+            if h.channel == "" then
+                h.armedTimer = Hazards.TELEGRAPH_TIME
+            elseif self.channelOn[h.channel] then
+                h.armedTimer = math.min(Hazards.TELEGRAPH_TIME, (h.armedTimer or 0) + dt)
+            else
+                h.armedTimer = 0
+            end
+        elseif h.kind == "bounce" then
+            local target = h.angle or 270
+            if h.channel ~= "" and self.channelOn[h.channel] then
+                target = h.redirectAngle or h.angle or 270
+            end
+            h.curAngle = rotateToward(h.curAngle or h.angle or 270, target, Hazards.BOUNCE_TURN_SPEED * dt)
+        elseif h.kind == "water" then
             local samples = h.samples
             local n = #samples
             local accel = {}
@@ -461,14 +816,15 @@ function Hazards:toConfigs()
         if h.kind == "bounce" then
             out[i] = {
                 kind = "bounce", x = h.x, y = h.y, w = h.w, h = h.h,
-                angle = h.angle, strength = h.strength,
+                angle = h.angle, redirectAngle = h.redirectAngle,
+                strength = h.strength, channel = h.channel,
             }
         elseif h.kind == "spike" then
             out[i] = {
                 kind = "spike", x = h.x, y = h.y, w = h.w, h = h.h,
-                damage = h.damage,
+                damage = h.damage, channel = h.channel,
             }
-        else
+        elseif h.kind == "water" then
             local cfg = {
                 kind = "water", x = h.x, y = h.y, w = h.w, h = h.h,
                 buoyancy = h.buoyancy,
@@ -477,51 +833,219 @@ function Hazards:toConfigs()
                 cfg.points = copyPoints(h.polygon)
             end
             out[i] = cfg
+        else
+            out[i] = {
+                kind = h.kind, x = h.x, y = h.y, w = h.w, h = h.h,
+                channel = h.channel,
+            }
         end
     end
     return out
 end
 
-local function drawBounce(h)
-    local x0 = h.x - h.w * 0.5
-    local y0 = h.y - h.h * 0.5
+local function drawChannelBadge(h, cx, cy, active)
+    if not h.channel or h.channel == "" then
+        return
+    end
+    local c = channelColor(h)
+    love.graphics.setColor(0.05, 0.06, 0.09, 0.85)
+    love.graphics.circle("fill", cx, cy, 8)
+    love.graphics.setColor(c[1], c[2], c[3], active and 1.0 or 0.55)
+    love.graphics.setLineWidth(2)
+    love.graphics.circle("line", cx, cy, 8)
+    love.graphics.setLineWidth(1)
+    love.graphics.setColor(c[1], c[2], c[3], active and 1.0 or 0.75)
+    love.graphics.printf(h.channel, cx - 8, cy - 6, 16, "center")
+end
 
-    love.graphics.setColor(0.52, 0.32, 0.10, 1.0)
-    love.graphics.rectangle("fill", x0, y0, h.w, h.h)
-    love.graphics.setColor(1.0, 0.68, 0.20, 1.0)
-    love.graphics.rectangle("line", x0 + 0.5, y0 + 0.5, h.w - 1, h.h - 1)
-
-    local ang = math.rad(h.angle or 270)
+local function drawArrow(x, y, angleDeg, len, color)
+    local ang = math.rad(angleDeg or 270)
     local dx, dy = math.cos(ang), math.sin(ang)
-    local len = math.min(34, math.max(14, h.w * 0.35))
-    local x1 = h.x + dx * len
-    local y1 = h.y + dy * len
-    love.graphics.setColor(1.0, 0.92, 0.55, 1.0)
-    love.graphics.line(h.x - dx * len * 0.5, h.y - dy * len * 0.5, x1, y1)
+    local x1 = x + dx * len
+    local y1 = y + dy * len
+    love.graphics.setColor(color[1], color[2], color[3], 1.0)
+    love.graphics.line(x - dx * len * 0.5, y - dy * len * 0.5, x1, y1)
     local head = 7
     love.graphics.line(x1, y1, x1 - dx * head - dy * head * 0.7, y1 - dy * head + dx * head * 0.7)
     love.graphics.line(x1, y1, x1 - dx * head + dy * head * 0.7, y1 - dy * head - dx * head * 0.7)
 end
 
-local function drawSpike(h)
+local function drawBounce(h, active)
+    local x0 = h.x - h.w * 0.5
+    local y0 = h.y - h.h * 0.5
+    local angle = (h.channel ~= "" and (h.curAngle or h.angle)) or h.angle or 270
+    local dim = (h.channel ~= "" and not active) and 0.35 or 1.0
+
+    love.graphics.setColor(0.52, 0.32, 0.10, dim)
+    love.graphics.rectangle("fill", x0, y0, h.w, h.h)
+    love.graphics.setColor(1.0, 0.68, 0.20, dim)
+    love.graphics.rectangle("line", x0 + 0.5, y0 + 0.5, h.w - 1, h.h - 1)
+
+    local len = math.min(34, math.max(14, h.w * 0.35))
+    drawArrow(h.x, h.y, angle, len, active and { 1.0, 0.92, 0.55 } or { 0.55, 0.50, 0.42 })
+    if h.channel ~= "" and active and math.abs(normalizeAngle((h.redirectAngle or 270) - angle, 0)) > 1 then
+        -- Faint ghost arrow hinting at the redirect target.
+        local ra = math.rad(h.redirectAngle or 270)
+        love.graphics.setColor(1.0, 0.85, 0.45, 0.28)
+        love.graphics.setLineWidth(1)
+        love.graphics.line(h.x, h.y, h.x + math.cos(ra) * len, h.y + math.sin(ra) * len)
+    end
+    drawChannelBadge(h, x0 + 8, y0 - 8, active)
+end
+
+local function drawSpike(h, selfRef)
     local x0 = h.x - h.w * 0.5
     local y0 = h.y - h.h * 0.5
     local y1 = h.y + h.h * 0.5
+    local active = selfRef:getChannelActive(h)
+    local ext = 0
+    if h.channel == "" then
+        ext = 1
+    elseif active then
+        ext = math.min(1, (h.armedTimer or 0) / Hazards.TELEGRAPH_TIME)
+    end
+    local telegraph = h.channel ~= "" and active and ext < 1
 
     love.graphics.setColor(0.16, 0.14, 0.18, 1.0)
     love.graphics.rectangle("fill", x0, y1 - h.h * 0.35, h.w, h.h * 0.35)
-    love.graphics.setColor(1.0, 0.45, 0.40, 1.0)
+    local border = telegraph and { 1.0, 0.82, 0.35 } or { 1.0, 0.45, 0.40 }
+    if ext <= 0.01 then
+        border = { 0.48, 0.52, 0.60 }
+    end
+    love.graphics.setColor(border[1], border[2], border[3], ext <= 0.01 and 0.55 or 1.0)
     love.graphics.rectangle("line", x0 + 0.5, y0 + 0.5, h.w - 1, h.h - 1)
 
     local count = math.max(1, math.floor(h.w / 14))
     local cw = h.w / count
     for i = 0, count - 1 do
         local sx = x0 + i * cw
-        love.graphics.setColor(0.82, 0.84, 0.90, 1.0)
-        love.graphics.polygon("fill", sx, y1, sx + cw, y1, sx + cw * 0.5, y0)
-        love.graphics.setColor(0.52, 0.20, 0.22, 1.0)
-        love.graphics.line(sx + cw * 0.5, y0, sx, y1)
+        if ext > 0.01 then
+            local tipY = y1 - (h.h * 0.92) * ext
+            love.graphics.setColor(0.82, 0.84, 0.90, 0.55 + 0.45 * ext)
+            love.graphics.polygon("fill", sx, y1, sx + cw, y1, sx + cw * 0.5, tipY)
+            love.graphics.setColor(0.52, 0.20, 0.22, 1.0)
+            love.graphics.line(sx + cw * 0.5, tipY, sx, y1)
+        else
+            love.graphics.setColor(0.42, 0.45, 0.52, 0.8)
+            love.graphics.rectangle("fill", sx + 2, y1 - 3, cw - 4, 3)
+        end
     end
+    if telegraph then
+        local pulse = 0.45 + 0.35 * math.sin((h.armedTimer or 0) * 30)
+        love.graphics.setColor(1.0, 0.78, 0.30, pulse)
+        love.graphics.rectangle("line", x0 - 2, y0 - 2, h.w + 4, h.h + 4)
+    end
+    drawChannelBadge(h, x0 + 8, y0 - 8, active)
+end
+
+local function drawGate(h, open, pulse)
+    local x0 = h.x - h.w * 0.5
+    local y0 = h.y - h.h * 0.5
+    local c = channelColor(h)
+
+    -- Frame posts always visible.
+    love.graphics.setColor(0.16, 0.18, 0.24, 0.9)
+    love.graphics.rectangle("line", x0, y0, h.w, h.h)
+
+    if open then
+        love.graphics.setColor(c[1], c[2], c[3], 0.28)
+        love.graphics.setLineWidth(1)
+        for i = 1, 3 do
+            local yy = y0 + h.h * (i / 4)
+            love.graphics.line(x0 + 3, yy, x0 + h.w - 3, yy)
+        end
+        love.graphics.setColor(c[1], c[2], c[3], 0.65)
+        love.graphics.rectangle("line", x0 + 2, y0 + 2, h.w - 4, h.h - 4)
+    else
+        love.graphics.setColor(0.20, 0.22, 0.30, 1.0)
+        love.graphics.rectangle("fill", x0, y0, h.w, h.h)
+        love.graphics.setColor(c[1], c[2], c[3], 0.95)
+        love.graphics.setLineWidth(2)
+        love.graphics.rectangle("line", x0 + 1, y0 + 1, h.w - 2, h.h - 2)
+        local bars = math.max(2, math.floor(h.h / 14))
+        for i = 1, bars - 1 do
+            local yy = y0 + h.h * (i / bars)
+            love.graphics.setColor(c[1], c[2], c[3], 0.55)
+            love.graphics.line(x0 + 4, yy, x0 + h.w - 4, yy)
+        end
+        if pulse and pulse > 0 then
+            love.graphics.setColor(1, 1, 1, pulse)
+            love.graphics.setLineWidth(2)
+            love.graphics.rectangle("line", x0 - 3, y0 - 3, h.w + 6, h.h + 6)
+        end
+        love.graphics.setLineWidth(1)
+    end
+    drawChannelBadge(h, x0 + 4, y0 - 9, not open)
+end
+
+local function drawLever(h)
+    local c = channelColor(h)
+    local lit = h.latchedVisual == true
+    local baseY = h.y + h.h * 0.35
+    love.graphics.setColor(0.22, 0.24, 0.30, 1.0)
+    love.graphics.rectangle("fill", h.x - h.w * 0.4, baseY - 4, h.w * 0.8, 8, 2, 2)
+    love.graphics.setColor(0.85, 0.88, 0.95, 1.0)
+    local tilt = lit and -0.55 or 0.55
+    local hx = math.sin(tilt) * h.h * 0.42
+    local hy = -math.cos(tilt) * h.h * 0.42
+    love.graphics.setLineWidth(3)
+    love.graphics.line(h.x, baseY - 2, h.x + hx, baseY - 2 + hy)
+    love.graphics.setLineWidth(1)
+    love.graphics.setColor(c[1], c[2], c[3], 1.0)
+    love.graphics.circle("fill", h.x + hx, baseY - 2 + hy, 5)
+    if h.flash and h.flash > 0 then
+        love.graphics.setColor(1, 1, 1, h.flash * 2.5)
+        love.graphics.circle("line", h.x, h.y, 22)
+    end
+    drawChannelBadge(h, h.x - h.w * 0.5 - 2, h.y - h.h * 0.5 - 2, lit)
+end
+
+local function drawPlate(h)
+    local c = channelColor(h)
+    local pressed = h.pressed == true
+    local x0 = h.x - h.w * 0.5
+    local y0 = h.y - h.h * 0.5
+    local drop = pressed and 4 or 0
+    love.graphics.setColor(0.16, 0.18, 0.24, 1.0)
+    love.graphics.rectangle("fill", x0, y0, h.w, h.h)
+    love.graphics.setColor(c[1], c[2], c[3], pressed and 1.0 or 0.7)
+    love.graphics.rectangle("fill", x0 + 3, y0 + drop, h.w - 6, math.max(2, h.h - drop - 3), 2, 2)
+    drawChannelBadge(h, x0 + 8, y0 - 9, pressed)
+end
+
+local function drawEchoSensor(h)
+    local c = channelColor(h)
+    local active = h.latchedVisual == true
+    local r = math.min(h.w, h.h) * 0.42
+    love.graphics.setColor(0.10, 0.12, 0.17, 0.95)
+    love.graphics.circle("fill", h.x, h.y, r)
+    love.graphics.setColor(c[1], c[2], c[3], 0.95)
+    love.graphics.setLineWidth(2)
+    love.graphics.circle("line", h.x, h.y, r)
+    love.graphics.setLineWidth(1)
+    local pulse = h.flash and h.flash > 0 and h.flash * 3 or 0
+    love.graphics.setColor(c[1], c[2], c[3], active and 0.75 or 0.35)
+    love.graphics.arc("line", "open", h.x, h.y, r + 4 + pulse, -1.0, 1.0)
+    love.graphics.arc("line", "open", h.x, h.y, r + 8 + pulse, -0.8, 0.8)
+    drawChannelBadge(h, h.x, h.y - r - 9, active)
+end
+
+local function drawAttackSwitch(h)
+    local c = channelColor(h)
+    local active = h.latchedVisual == true
+    local r = math.min(h.w, h.h) * 0.36
+    love.graphics.setColor(0.18, 0.17, 0.20, 1.0)
+    love.graphics.circle("fill", h.x, h.y, r)
+    love.graphics.setColor(active and 0.45 or 0.95, active and 1.0 or 0.9, active and 0.55 or 0.85, 1.0)
+    love.graphics.setLineWidth(2)
+    love.graphics.circle("line", h.x, h.y, r)
+    love.graphics.circle("line", h.x, h.y, r * 0.5)
+    love.graphics.setLineWidth(1)
+    if h.flash and h.flash > 0 then
+        love.graphics.setColor(1, 1, 1, h.flash * 2.5)
+        love.graphics.circle("line", h.x, h.y, r + 8)
+    end
+    drawChannelBadge(h, h.x, h.y - r - 9, active)
 end
 
 function Hazards:drawWater(h)
@@ -560,11 +1084,40 @@ function Hazards:draw()
         if h.kind == "water" then
             self:drawWater(h)
         elseif h.kind == "bounce" then
-            drawBounce(h)
+            drawBounce(h, self:getChannelActive(h))
         elseif h.kind == "spike" then
-            drawSpike(h)
+            drawSpike(h, self)
+        elseif h.kind == "gate" then
+            drawGate(h, h.open == true, h.flash)
+        elseif h.kind == "lever" then
+            drawLever(h)
+        elseif h.kind == "plate" then
+            drawPlate(h)
+        elseif h.kind == "echo_sensor" then
+            drawEchoSensor(h)
+        elseif h.kind == "attack_switch" then
+            drawAttackSwitch(h)
         end
     end
+end
+
+function Hazards:drawInteractPrompt(actor)
+    local lever = self:findNearbyLever(actor)
+    if not lever then
+        return
+    end
+    local text = "[E] " .. (lever.channel or "?")
+    local font = love.graphics.getFont()
+    local tw = font:getWidth(text)
+    local bx = lever.x - tw * 0.5 - 6
+    local by = lever.y - lever.h * 0.5 - 30
+    love.graphics.setColor(0.05, 0.06, 0.09, 0.86)
+    love.graphics.rectangle("fill", bx, by, tw + 12, 18, 3, 3)
+    local c = channelColor(lever)
+    love.graphics.setColor(c[1], c[2], c[3], 0.9)
+    love.graphics.rectangle("line", bx, by, tw + 12, 18, 3, 3)
+    love.graphics.setColor(0.92, 0.96, 1.0, 1.0)
+    love.graphics.print(text, bx + 6, by + 2)
 end
 
 return Hazards

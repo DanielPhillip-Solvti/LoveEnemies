@@ -11,7 +11,10 @@ local Actor = require("src.actor")
 local AI = require("src.ai")
 local Combat = require("src.combat")
 local Objective = require("src.objective")
+local Bark = require("src.bark")
 local Setup = require("src.setup")
+local Levels = require("src.levels")
+local Playtest = require("tests.playtest")
 
 local tests = {}
 local function test(name, fn)
@@ -32,12 +35,17 @@ end
 local function makeWorld(opts)
     opts = opts or {}
     local setup = Setup.new()
+    if opts.setupData then
+        setup:fromData(opts.setupData)
+    end
     if opts.doghouse then
         setup.objective.doghouse.tx = opts.doghouse.tx
         setup.objective.doghouse.ty = opts.doghouse.ty
     end
     local tilemap = Tilemap.new({ layout = setup.tileLayout })
     local platforms = Platforms.new(setup.platformConfigs)
+    local hazards = Hazards.new(setup.hazardConfigs)
+    hazards:syncSolids(tilemap)
     local navgraph = NavGraph.new(tilemap, platforms)
     local combat = Combat.new()
 
@@ -78,6 +86,7 @@ local function makeWorld(opts)
         setup = setup,
         tilemap = tilemap,
         platforms = platforms,
+        hazards = hazards,
         navgraph = navgraph,
         combat = combat,
         player = player,
@@ -404,6 +413,33 @@ test("loose bone recovers when it falls out of bounds or sits in water", functio
         "water-submerged bone should respawn near its spawn point")
 end)
 
+test("water surface animates on splash and settles over time", function()
+    local w = makeWorld({ enemyLimit = 1 })
+    local water = Hazards.new({
+        { kind = "water", x = 600, y = 480, w = 160, h = 200 },
+    })
+    local surface = water.list[1]
+    local sample = surface.samples[11]
+    local before = sample.y
+    w.player.x, w.player.y = 600, 470
+    water:applyWater(w.actors)
+    expect(math.abs(sample.vy) > 0.01 or sample.y ~= before,
+        "entering water should disturb the surface")
+    local sawMotion = false
+    for _ = 1, 20 do
+        water:update(1 / 60)
+        if math.abs(sample.y - before) > 0.05 then
+            sawMotion = true
+        end
+    end
+    expect(sawMotion, "water surface should move when updated")
+    for _ = 1, 600 do
+        water:update(1 / 60)
+    end
+    expect(math.abs(sample.y - before) < 0.5,
+        "water surface should settle back toward rest")
+end)
+
 test("keep-away nav goal rewards distance from the player and avoids the doghouse", function()
     local w = makeWorld()
     local carrier = w.enemies[1]
@@ -416,10 +452,402 @@ test("keep-away nav goal rewards distance from the player and avoids the doghous
     expect(dDog > 80, "goal should stay away from the doghouse")
 end)
 
+test("built-in example levels are valid and simulation-safe", function()
+    local entries = Levels.builtinEntries()
+    expect(type(entries) == "table" and #entries >= 5, "expected several built-in levels")
+    local seenIds = {}
+    for _, entry in ipairs(entries) do
+        expect(type(entry.id) == "string" and not seenIds[entry.id], "built-in ids must be unique")
+        seenIds[entry.id] = true
+        local raw = entry.data
+        expect(Tilemap.validateLayout(raw.tileLayout), entry.id .. ": tile layout must be valid")
+        expect(type(raw.playerSpawn) == "table", entry.id .. ": missing player spawn")
+        expect(type(raw.objective) == "table" and raw.objective.enabled == true,
+            entry.id .. ": objective should be enabled")
+        expect(raw.objective.carrierIndex >= 1 and raw.objective.carrierIndex <= #raw.enemySpawns,
+            entry.id .. ": carrier index must reference an enemy")
+
+        local setup = Setup.new()
+        setup:fromData(raw)
+        expect(#setup.tileLayout == #raw.tileLayout, entry.id .. ": layout should not fall back")
+        expect(setup.playerSpawn.archetype == raw.playerSpawn.archetype, entry.id .. ": player spawn should load")
+        expect(setup.playerSpawn.stats.maxHp >= 200, entry.id .. ": built-in player should have boosted health")
+        expect(#setup.enemySpawns == #raw.enemySpawns, entry.id .. ": all enemy spawns should be valid")
+        for _, sp in ipairs(setup.enemySpawns) do
+            expect(sp.stats.maxHp <= 90, entry.id .. ": built-in enemies should be tuned squishier")
+            expect(sp.stats.cooldown >= 0.6, entry.id .. ": built-in enemies should have slower attack cooldowns")
+        end
+        expect(#setup.platformConfigs == #(raw.platforms or {}), entry.id .. ": platforms should load")
+        expect(#setup.hazardConfigs == #(raw.hazards or {}), entry.id .. ": hazards/devices should load")
+        expect(#setup.decorConfigs == #(raw.decor or {}), entry.id .. ": decor should load")
+
+        local tilemap = Tilemap.new({ layout = setup.tileLayout })
+        local cols, rows = Tilemap.dimensions(setup.tileLayout)
+        local function inBounds(tx, ty)
+            return tx >= 1 and tx <= cols and ty >= 1 and ty <= rows
+        end
+        local dh = setup.objective.doghouse
+        expect(inBounds(dh.tx, dh.ty), entry.id .. ": doghouse out of bounds")
+        expect(not tilemap:isFullSolidTile(dh.tx, dh.ty), entry.id .. ": doghouse should not be inside solid")
+
+        local function checkSpawn(sp, label)
+            local def = Archetypes.get(sp.archetype)
+            expect(def ~= nil, entry.id .. ": unknown archetype " .. tostring(sp.archetype))
+            expect(inBounds(sp.tx, sp.ty), entry.id .. ": " .. label .. " out of bounds")
+            expect(not tilemap:isFullSolidTile(sp.tx, sp.ty), entry.id .. ": " .. label .. " inside solid tile")
+            if def.movement ~= "fly" then
+                local below = tilemap:getTileDef(sp.tx, sp.ty + 1)
+                local here = tilemap:getTileDef(sp.tx, sp.ty)
+                expect((below and below.solid) or (here and here.solid),
+                    entry.id .. ": " .. label .. " should stand on a surface")
+            end
+        end
+        checkSpawn(setup.playerSpawn, "player spawn")
+        for i, sp in ipairs(setup.enemySpawns) do
+            checkSpawn(sp, "enemy #" .. i)
+        end
+
+        -- Build world and simulate briefly to catch runtime errors on these layouts.
+        local w = makeWorld({ setupData = raw })
+        for _ = 1, 30 do
+            if w.player.alive then
+                w.player:update(1 / 60, { moveX = 0, moveY = 0 }, w.tilemap, w.combat, w.platforms)
+            end
+            for _, enemy in ipairs(w.enemies) do
+                if enemy.alive then
+                    local intent = enemy.ai:update(1 / 60, w.player, w.enemies,
+                        w.tilemap, w.combat, w.objective, nil)
+                    enemy:update(1 / 60, intent, w.tilemap, w.combat, w.platforms)
+                end
+            end
+            Collision.resolveActorOverlaps(w.actors, w.tilemap)
+            w.hazards:applyContacts(w.actors, w.combat)
+            w.hazards:update(1 / 60)
+            w.combat:update(1 / 60, w.tilemap, w.actors)
+            w.objective:update(1 / 60, w.actors, w.tilemap, w.platforms, w.hazards)
+        end
+        expect(w.enemies[1] ~= nil, entry.id .. ": world should spawn enemies")
+    end
+end)
+
+test("setup round-trips new hazard devices and channel fields", function()
+    local setup = Setup.new()
+    setup:addHazard("gate")
+    setup:addHazard("lever")
+    setup:addHazard("plate")
+    setup:addHazard("echo_sensor")
+    setup:addHazard("attack_switch")
+    setup:addHazard("bounce")
+    local bounce = setup.hazardConfigs[#setup.hazardConfigs]
+    bounce.channel = "B"
+    bounce.redirectAngle = 15
+    setup:addHazard("spike")
+    setup.hazardConfigs[#setup.hazardConfigs].channel = "C"
+
+    local data = setup:toData()
+    local s2 = Setup.new()
+    s2:fromData(data)
+    expect(#s2.hazardConfigs == #setup.hazardConfigs, "device count should round-trip")
+    local kinds = {}
+    for _, cfg in ipairs(s2.hazardConfigs) do
+        kinds[cfg.kind] = (kinds[cfg.kind] or 0) + 1
+    end
+    expect(kinds.gate == 1 and kinds.lever == 1 and kinds.plate == 1
+        and kinds.echo_sensor == 1 and kinds.attack_switch == 1
+        and kinds.bounce == 1 and kinds.spike == 1, "all device kinds should round-trip")
+    local b2, sp2
+    for _, cfg in ipairs(s2.hazardConfigs) do
+        if cfg.kind == "bounce" then b2 = cfg elseif cfg.kind == "spike" then sp2 = cfg end
+    end
+    expect(b2.channel == "B" and b2.redirectAngle == 15, "bounce channel/redirect should persist")
+    expect(sp2.channel == "C", "spike channel should persist")
+end)
+
+test("levers and pressure plates drive channels; gates open and sync solids", function()
+    local w = makeWorld({ enemyLimit = 1 })
+    local gateX, gateY = 240, 300
+    local hazards = Hazards.new({
+        { kind = "gate", x = gateX, y = gateY, w = 64, h = 96, channel = "A" },
+        { kind = "lever", x = 100, y = 300, w = 28, h = 36, channel = "A" },
+        { kind = "plate", x = 500, y = 300, w = 64, h = 12, channel = "B" },
+    })
+    hazards:syncSolids(w.tilemap)
+    expect(hazards.channelOn.A == false, "channel A starts off")
+    expect(Collision.overlapsSolid(w.tilemap, gateX, gateY, 8, 8), "closed gate should be solid")
+
+    local actor = { alive = true, x = 100, y = 300, halfW = 8, halfH = 8 }
+    local lever = hazards:interact(actor)
+    expect(lever ~= nil, "interact should find nearby lever")
+    expect(hazards.channelOn.A == true, "lever should toggle channel A on")
+    expect(hazards:consumeGeometryChanged() == true, "gate opening should flag geometry change")
+    hazards:syncSolids(w.tilemap)
+    expect(not Collision.overlapsSolid(w.tilemap, gateX, gateY, 8, 8), "open gate should stop blocking")
+
+    hazards:interact(actor)
+    expect(hazards.channelOn.A == false, "lever should toggle channel A off")
+    hazards:consumeGeometryChanged()
+    hazards:syncSolids(w.tilemap)
+    expect(Collision.overlapsSolid(w.tilemap, gateX, gateY, 8, 8), "closed again should block")
+
+    local dummy = { alive = true, x = 500, y = 300, halfW = 8, halfH = 8 }
+    hazards:applyContacts({ dummy }, nil)
+    expect(hazards.channelOn.B == true, "actor on plate should turn channel B on")
+    dummy.x = 700
+    hazards:applyContacts({ dummy }, nil)
+    expect(hazards.channelOn.B == false, "plate should turn channel B off when released")
+end)
+
+test("closed gates keep nav nodes out; opening restores them", function()
+    local w = makeWorld({ enemyLimit = 1 })
+    local node = nil
+    for _, n in ipairs(w.navgraph.nodes) do
+        if n.kind == "ground" and n.x > 200 and n.x < w.tilemap.width - 100 then
+            node = n
+            break
+        end
+    end
+    expect(node ~= nil, "need a ground node for gate test")
+    local gate = { kind = "gate", x = node.x, y = node.y, w = 96, h = 96, channel = "A" }
+    local hazards = Hazards.new({ gate })
+    hazards:syncSolids(w.tilemap)
+    local navClosed = NavGraph.new(w.tilemap, w.platforms)
+    for _, n in ipairs(navClosed.nodes) do
+        expect(not (math.abs(n.x - node.x) < 44 and math.abs(n.y - node.y) < 44),
+            "no nav node should sit inside a closed gate")
+    end
+    hazards:toggleChannel("A")
+    hazards:syncSolids(w.tilemap)
+    local navOpen = NavGraph.new(w.tilemap, w.platforms)
+    local found = false
+    for _, n in ipairs(navOpen.nodes) do
+        if math.abs(n.x - node.x) < 1 and math.abs(n.y - node.y) < 1 then
+            found = true
+            break
+        end
+    end
+    expect(found, "opening the gate should restore the covered nav node")
+end)
+
+test("channelled spike traps telegraph before damaging, and stay safe while off", function()
+    local w = makeWorld({ enemyLimit = 1 })
+    local carrier = w.enemies[1]
+    local spikes = Hazards.new({
+        { kind = "spike", x = carrier.x, y = carrier.y, w = 64, h = 32, damage = 5, channel = "A" },
+    })
+    spikes:applyContacts(w.actors, w.combat)
+    expect(w.objective.state == "carried", "spike trap off should not damage")
+    spikes:toggleChannel("A")
+    spikes:update(0.1)
+    spikes:applyContacts(w.actors, w.combat)
+    expect(w.objective.state == "carried", "spike trap should telegraph before damaging")
+    spikes:update(0.4)
+    spikes:applyContacts(w.actors, w.combat)
+    expect(w.objective.state == "loose", "armed spike trap should drop the bone")
+end)
+
+test("redirectable bounce pad waits for its channel and rotates to the active angle", function()
+    local w = makeWorld({ enemyLimit = 1 })
+    local carrier = w.enemies[1]
+    local pad = Hazards.new({
+        { kind = "bounce", x = carrier.x, y = carrier.y, w = 96, h = 16,
+          angle = 270, redirectAngle = 0, strength = 600, channel = "A" },
+    })
+    pad:applyContacts(w.actors, w.combat)
+    expect(math.abs(carrier.vx) < 1 and math.abs(carrier.vy) < 1, "inactive pad should not launch")
+    pad:toggleChannel("A")
+    pad:update(1.0)
+    pad:applyContacts(w.actors, w.combat)
+    expect(carrier.vx > 550, "active pad should launch along redirect angle")
+    expect(math.abs(carrier.vy) < 10, "redirect angle should point horizontally")
+end)
+
+test("attack switches toggle channels when hit by a player projectile", function()
+    local combat = Combat.new()
+    local switch = { kind = "attack_switch", x = 200, y = 200, w = 28, h = 28, channel = "D" }
+    local hazards = Hazards.new({ switch })
+    hazards:applyAttackContacts(combat)
+    expect(hazards.channelOn.D == false, "switch starts off")
+    combat.projectiles[1] = {
+        alive = true, team = "player", x = 200, y = 200, radius = 4, vx = 0, vy = 0,
+    }
+    hazards:applyAttackContacts(combat)
+    expect(hazards.channelOn.D == true, "player projectile should toggle switch channel")
+    expect(combat.projectiles[1].alive == false, "projectile should be consumed by the switch")
+    hazards:update(0.5)
+    hazards:applyAttackContacts(combat)
+    expect(hazards.channelOn.D == true, "switch cooldown should prevent immediate retrigger")
+end)
+
+test("bark charge tiers emit echoes, expand threats and dissipate", function()
+    local w = makeWorld({ enemyLimit = 1 })
+    local enemy = w.enemies[1]
+    enemy.x, enemy.y = w.player.x + 60, w.player.y
+    enemy.vx, enemy.vy = 0, 0
+    local bark = Bark.new()
+    local held = true
+    local steps = math.floor(1.0 / (1 / 60) + 0.5)
+    for _ = 1, steps do
+        bark:update(1 / 60, w.player, held, w.actors, nil)
+    end
+    expect(bark:isCharging(), "holding bark should charge")
+    expect(bark:getChargeFraction() > 0.95, "charge should reach full")
+    bark:update(1 / 60, w.player, false, w.actors, nil)
+    expect(#bark.rings == 3, "full charge should emit three echoes")
+    expect(not bark:isCharging() and bark:getCharge() == 0, "release should reset charge")
+    bark:update(1 / 60, w.player, false, w.actors, nil)
+    local threats = bark:getThreats()
+    expect(#threats >= 1 and threats[1].radius > 0, "active echo should expose a threat zone")
+    local hitEnemy = false
+    local maxPushDelta = 0
+    local startHp = enemy.hp
+    local lastVx = enemy.vx
+    local frames = 0
+    -- Echoes should linger as strong threat zones well past one second.
+    for _ = 1, 60 do
+        bark:update(1 / 60, w.player, false, w.actors, nil)
+        if enemy.vx ~= lastVx then
+            local delta = math.abs(enemy.vx - lastVx)
+            maxPushDelta = math.max(maxPushDelta, delta)
+            if delta > 50 then
+                hitEnemy = true
+            end
+        end
+        lastVx = enemy.vx
+    end
+    local lingeringThreats = bark:getThreats()
+    expect(#bark.rings == 3, "echoes should still be lingering after one second")
+    expect(#lingeringThreats >= 1, "lingering echoes should still expose threat zones")
+    expect(lingeringThreats[1].radius >= lingeringThreats[1].maxRadius - 1,
+        "lingering echo threat should cover its full radius")
+    expect(lingeringThreats[1].strength > 0.4, "lingering echo should remain strong")
+    for _ = 1, 540 do
+        bark:update(1 / 60, w.player, false, w.actors, nil)
+        if enemy.vx ~= lastVx then
+            maxPushDelta = math.max(maxPushDelta, math.abs(enemy.vx - lastVx))
+            if math.abs(enemy.vx - lastVx) > 50 then
+                hitEnemy = true
+            end
+        end
+        lastVx = enemy.vx
+        if #bark.rings == 0 then
+            break
+        end
+    end
+    expect(hitEnemy, "echo front should push an enemy without damaging it")
+    expect(maxPushDelta > 300, "bark echo should shove enemies strongly")
+    expect(enemy.hp == startHp, "bark echo should displace, not damage")
+    expect(#bark.rings == 0, "echoes should dissipate after their lifetime")
+    expect(#bark:getThreats() == 0, "expired echoes should leave no threats")
+end)
+
+test("bark echo triggers echo sensors once and interrupts stealers", function()
+    local w = makeWorld({ enemyLimit = 2 })
+    local enemy = w.enemies[2]
+    local sensorX, sensorY = w.player.x + 70, w.player.y
+    local hazards = Hazards.new({
+        { kind = "echo_sensor", x = sensorX, y = sensorY, w = 28, h = 28, channel = "C" },
+    })
+    local bark = Bark.new()
+    local held = true
+    for _ = 1, 60 do
+        bark:update(1 / 60, w.player, held, w.actors, hazards)
+    end
+    bark:update(1 / 60, w.player, false, w.actors, hazards)
+    for _ = 1, 90 do
+        bark:update(1 / 60, w.player, false, w.actors, hazards)
+        hazards:update(1 / 60)
+        if #bark.rings == 0 then
+            break
+        end
+    end
+    expect(hazards.channelOn.C == true, "charged bark should toggle echo sensor exactly once")
+
+    -- Stealer interruption: put an enemy in STEAL and hit it with a fresh tap.
+    enemy.x, enemy.y = w.player.x + 40, w.player.y
+    enemy.vx, enemy.vy = 0, 0
+    enemy.ai.state = "STEAL"
+    local tapBark = Bark.new()
+    tapBark:emit(w.player.x, w.player.y, 0)
+    for _ = 1, 30 do
+        tapBark:update(1 / 60, w.player, false, w.actors, nil)
+    end
+    expect(enemy.ai.stealCooldown > 0, "echo hit should apply steal cooldown")
+    expect(enemy.ai.state ~= "STEAL", "echo hit should interrupt stealer state")
+    expect(enemy.ai.state == "EVADE", "non-carrier hit by echo should break into EVADE")
+    expect(enemy.ai.echoFleeTimer > 0, "echo hit should trigger a flee reaction timer")
+    expect(enemy.attackCooldown >= 0.4, "echo hit should stagger enemy attacks briefly")
+    expect(enemy.ai.carrier == false, "non-carrier should not gain carrier flag from echo")
+end)
+
+test("keep-away nav scoring bends away from active threat zones", function()
+    local w = makeWorld()
+    local carrier = w.enemies[1]
+    local firstNode = w.navgraph:findBestKeepAwayNode(carrier, w.player, nil, w.objective.doghouse)
+    expect(firstNode ~= nil, "baseline keep-away goal should exist")
+    local threats = {
+        { x = firstNode.x, y = firstNode.y, radius = 240, maxRadius = 240, strength = 1 },
+    }
+    local secondNode, secondPath = w.navgraph:findBestKeepAwayNode(
+        carrier, w.player, nil, w.objective.doghouse, nil, threats)
+    expect(secondNode ~= nil and secondPath ~= nil and #secondPath >= 1,
+        "threat-aware keep-away goal should exist")
+    local dThreat = dist(secondNode.x, secondNode.y, firstNode.x, firstNode.y)
+    expect(secondNode.id ~= firstNode.id or dThreat > 80,
+        "threat-aware goal should move away from the echo zone")
+end)
+
+test("built-in levels are winnable by an automated playthrough", function()
+    local entries = Levels.builtinEntries()
+    expect(#entries >= 6, "expected all built-in levels")
+    local expectedLatched = {
+        zoo_features = { "A" },       -- lever opens the first gate
+        puzzle_bone_vault = { "A", "B" }, -- lever + bark echo sensor open both vault gates
+    }
+    local failures = {}
+    for _, entry in ipairs(entries) do
+        local result = Playtest.run(entry.data, { maxTime = 60, seed = 12345 })
+        local status = result.won and "WON" or (result.defeated and "DEFEATED" or "STUCK")
+        local latched = {}
+        for _, ch in ipairs({ "A", "B", "C", "D" }) do
+            if result.latched and result.latched[ch] then
+                latched[#latched + 1] = ch
+            end
+        end
+        local drops = 0
+        for _, ev in ipairs(result.events) do
+            if ev:find("-> loose", 1, true) then
+                drops = drops + 1
+            end
+        end
+        print(string.format("  PLAY %-20s %s t=%5.1fs hp=%3d/%d enemiesLeft=%d latched=[%s] drops=%d",
+            entry.id, status, result.time, math.ceil(result.hp), result.maxHp,
+            result.enemiesAlive, table.concat(latched, ","), drops))
+        if not result.won then
+            failures[#failures + 1] = string.format("%s (%s t=%.1fs events=[%s])",
+                entry.id, status, result.time, table.concat(result.events, "; "))
+        else
+            if result.hp < result.maxHp * 0.20 then
+                failures[#failures + 1] = string.format("%s won with too little health (%d/%d)",
+                    entry.id, math.ceil(result.hp), result.maxHp)
+            end
+            local required = expectedLatched[entry.id]
+            if required then
+                for _, ch in ipairs(required) do
+                    if not (result.latched and result.latched[ch]) then
+                        failures[#failures + 1] = string.format("%s did not use required channel %s",
+                            entry.id, ch)
+                    end
+                end
+            end
+        end
+    end
+    expect(#failures == 0, "playthrough failures: " .. table.concat(failures, " | "))
+end)
+
 function love.load()
     local passed, failed = 0, 0
     for _, t in ipairs(tests) do
-        local ok, err = pcall(t.fn)
+        local ok, err = xpcall(t.fn, debug.traceback)
         if ok then
             passed = passed + 1
             print("PASS " .. t.name)

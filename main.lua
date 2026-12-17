@@ -11,7 +11,9 @@ local Hazards = require("src.hazards")
 local Decor = require("src.decor")
 local Levels = require("src.levels")
 local Objective = require("src.objective")
+local Bark = require("src.bark")
 local UI = require("src.ui")
+local Autoplayer = require("src.autoplayer")
 
 local tilemap
 local navgraph
@@ -21,6 +23,7 @@ local platforms
 local hazards
 local decor
 local objective
+local bark
 local player
 local actors
 local enemies
@@ -28,11 +31,27 @@ local mode = "menu" -- "menu", "setup" or "playing"
 local foresightHeld = false
 local menuEntries = {}
 local menuIndex = 1
+local MENU_VISIBLE = 8
 local showFullDebug = false
 local showStateLabels = true
 local jumpQueued = false
 local attackQueued = false
 local currentArchetypeIdx = 6 -- Default: Walk + Jump, Ranged
+local currentLevelName = "Default Level"
+
+local autoPlay = false
+local autoBot = nil
+local autoBotSim = nil
+local autoIntent = nil
+local autoElapsed = 0
+local autoRunAll = false
+local autoRunEntries = {}
+local autoRunIndex = 0
+local autoRunLevelDone = false
+local autoRunFinishTimer = 0
+local autoRunFailures = {}
+local AUTO_RUN_TIMEOUT = 60
+local autoSpeed = 1
 
 local BTN_SETUP = { x = 1176, y = 4, w = 96, h = 24 }
 
@@ -84,6 +103,9 @@ local function refreshGeometryFromSetup()
     tilemap = Tilemap.new({ layout = setup.tileLayout })
     platforms = Platforms.new(setup.platformConfigs)
     hazards = Hazards.new(setup.hazardConfigs)
+    if hazards then
+        hazards:syncSolids(tilemap)
+    end
     decor = Decor.new(setup.decorConfigs, tilemap.width, tilemap.height)
     navgraphDirty = true
 end
@@ -92,6 +114,14 @@ local function ensureNavgraph()
     if navgraphDirty then
         navgraph = NavGraph.new(tilemap, platforms)
         navgraphDirty = false
+        for _, enemy in ipairs(enemies or {}) do
+            if enemy.ai then
+                enemy.ai.navgraph = navgraph
+            end
+        end
+        if objective then
+            objective.navgraph = navgraph
+        end
     end
 end
 
@@ -122,6 +152,52 @@ local function spawnEnemy(archetypeId, tx, ty, stats, patrolCfg)
     return enemy
 end
 
+local function stopAutoPlay()
+    autoPlay = false
+    autoBot = nil
+    autoBotSim = nil
+    autoIntent = nil
+    autoElapsed = 0
+end
+
+local function createAutoBot()
+    autoElapsed = 0
+    autoBotSim = {
+        player = player,
+        enemies = enemies,
+        actors = actors,
+        tilemap = tilemap,
+        hazards = hazards,
+        combat = combat,
+        objective = objective,
+        bark = bark,
+        platforms = platforms,
+        navgraph = navgraph,
+        setup = setup,
+        elapsed = 0,
+    }
+    autoBot = Autoplayer.new(autoBotSim)
+    autoIntent = nil
+end
+
+local function syncAutoBotSim()
+    if not autoBotSim then
+        return
+    end
+    autoBotSim.player = player
+    autoBotSim.enemies = enemies
+    autoBotSim.actors = actors
+    autoBotSim.tilemap = tilemap
+    autoBotSim.hazards = hazards
+    autoBotSim.combat = combat
+    autoBotSim.objective = objective
+    autoBotSim.bark = bark
+    autoBotSim.platforms = platforms
+    autoBotSim.navgraph = navgraph
+    autoBotSim.setup = setup
+    autoBotSim.elapsed = autoElapsed
+end
+
 local function startLevelFromSetup()
     if setup:consumeLevelDirty() then
         refreshGeometryFromSetup()
@@ -131,8 +207,11 @@ local function startLevelFromSetup()
     platforms:reset()
     if hazards then
         hazards:reset()
+        hazards:syncSolids(tilemap)
     end
+    navgraphDirty = true
     ensureNavgraph()
+    bark = Bark.new()
     actors = {}
     enemies = {}
 
@@ -161,11 +240,23 @@ local function startLevelFromSetup()
     foresightHeld = false
     snapCamera()
     mode = "playing"
+    autoIntent = nil
+    if autoPlay then
+        createAutoBot()
+    else
+        autoBot = nil
+        autoBotSim = nil
+    end
 end
 
 local function enterSetupMode()
+    stopAutoPlay()
     combat:clear()
     platforms:reset()
+    if tilemap then
+        tilemap.dynamicSolids = {}
+    end
+    bark = nil
     actors = {}
     enemies = {}
     objective = nil
@@ -175,35 +266,53 @@ local function enterSetupMode()
     mode = "setup"
 end
 
+local function refreshMenuEntries()
+    menuEntries = { { name = "Default Level", file = nil, tag = "BUILT-IN" } }
+    for _, b in ipairs(Levels.builtinEntries()) do
+        menuEntries[#menuEntries + 1] = { name = b.name, file = b.file, tag = "BUILT-IN" }
+    end
+    for _, name in ipairs(Levels.list()) do
+        menuEntries[#menuEntries + 1] = { name = name, file = name, tag = "SAVED" }
+    end
+    if menuIndex > #menuEntries then
+        menuIndex = #menuEntries
+    end
+    if menuIndex < 1 then
+        menuIndex = 1
+    end
+end
+
+local function deleteMenuEntry(index)
+    local entry = menuEntries[index]
+    if not entry or entry.tag ~= "SAVED" or not entry.file then
+        return false
+    end
+    Levels.delete(entry.file)
+    menuIndex = index
+    refreshMenuEntries()
+    return true
+end
+
 local function enterMenuMode()
+    stopAutoPlay()
     combat:clear()
     actors = {}
     enemies = {}
     objective = nil
+    bark = nil
     player = nil
     camX, camY = 0, 0
     jumpQueued = false
     attackQueued = false
     foresightHeld = false
     mode = "menu"
-    menuEntries = { { name = "Default Level", file = nil } }
-    for _, name in ipairs(Levels.list()) do
-        menuEntries[#menuEntries + 1] = { name = name, file = name }
-    end
-    if menuIndex > #menuEntries then
-        menuIndex = 1
-    end
+    refreshMenuEntries()
 end
 
-local function startFromMenu()
-    local entry = menuEntries[menuIndex]
-    if entry and entry.file then
-        local data = Levels.load(entry.file)
-        if data then
-            setup:fromData(data)
-        else
-            setup:resetAll()
-        end
+local function prepareLevel(data, name, auto)
+    currentLevelName = name or "Default Level"
+    if data then
+        setup:fromData(data)
     else
         setup:resetAll()
     end
@@ -213,6 +322,69 @@ local function startFromMenu()
     local pDef = Archetypes.get(setup.playerSpawn.archetype)
     local px, py = Setup.getWorldPos(pDef.id, setup.playerSpawn.tx, setup.playerSpawn.ty, tilemap)
     setup:centerCameraOn(px, py)
+    if auto then
+        love.math.setRandomSeed(12345)
+        autoPlay = true
+        startLevelFromSetup()
+    else
+        autoPlay = false
+    end
+end
+
+local function startFromMenu(auto)
+    local entry = menuEntries[menuIndex]
+    local data = nil
+    if entry and entry.file then
+        data = Levels.load(entry.file)
+    end
+    prepareLevel(data, entry and entry.name or "Default Level", auto)
+end
+
+local function finishAutoRunAll()
+    if #autoRunFailures > 0 then
+        print(string.format("AUTO_PLAY_SUMMARY levels=%d failures=%d", #autoRunEntries, #autoRunFailures))
+        print("AUTO_PLAY_FAIL " .. table.concat(autoRunFailures, ","))
+    else
+        print(string.format("AUTO_PLAY_SUMMARY levels=%d failures=0", #autoRunEntries))
+    end
+    love.event.quit(#autoRunFailures > 0 and 1 or 0)
+end
+
+local function startAutoRunEntry(index)
+    local entry = autoRunEntries[index]
+    if not entry then
+        finishAutoRunAll()
+        return
+    end
+    autoRunIndex = index
+    autoRunLevelDone = false
+    autoRunFinishTimer = 0
+    local data = entry.data
+    if not data and entry.file then
+        data = Levels.load(entry.file)
+    end
+    prepareLevel(data, entry.name or entry.id or ("level " .. index), true)
+    print(string.format("AUTO_PLAY_START %s", tostring(entry.id or entry.name or index)))
+    io.stdout:flush()
+end
+
+local function startAutoRunAll()
+    autoRunAll = true
+    autoRunEntries = {}
+    autoRunFailures = {}
+    for _, b in ipairs(Levels.builtinEntries()) do
+        autoRunEntries[#autoRunEntries + 1] = {
+            id = b.id,
+            name = b.name,
+            file = b.file,
+            data = b.data,
+        }
+    end
+    if #autoRunEntries == 0 then
+        finishAutoRunAll()
+        return
+    end
+    startAutoRunEntry(1)
 end
 
 local function switchPlayerArchetype(index)
@@ -231,7 +403,7 @@ local function switchPlayerArchetype(index)
     end
 end
 
-function love.load()
+function love.load(arg)
     love.graphics.setDefaultFilter("nearest", "nearest")
     love.graphics.setBackgroundColor(0.08, 0.09, 0.12)
 
@@ -242,16 +414,31 @@ function love.load()
     ensureNavgraph()
 
     enterMenuMode()
+    local runAllRequested = false
+    for i = 1, #(arg or {}) do
+        if arg[i] == "--autoplay-all" then
+            runAllRequested = true
+        elseif arg[i] == "--autoplay-speed" and arg[i + 1] then
+            autoSpeed = math.max(1, math.floor(tonumber(arg[i + 1]) or 1))
+        end
+    end
+    if runAllRequested then
+        startAutoRunAll()
+    end
 end
 
 function love.keypressed(key)
     if mode == "menu" then
-        if key == "up" or key == "w" then
+        if key == "delete" or key == "backspace" then
+            deleteMenuEntry(menuIndex)
+        elseif key == "up" or key == "w" then
             menuIndex = math.max(1, menuIndex - 1)
         elseif key == "down" or key == "s" then
             menuIndex = math.min(#menuEntries, menuIndex + 1)
         elseif key == "return" or key == "space" or key == "kpenter" then
             startFromMenu()
+        elseif key == "a" then
+            startFromMenu(true)
         end
         return
     end
@@ -275,7 +462,16 @@ function love.keypressed(key)
     end
 
     -- Playing mode keys
-    if key == "w" or key == "up" or key == "space" then
+    if key == "escape" and autoPlay then
+        if autoRunAll then
+            print("AUTO_PLAY_ABORTED")
+            io.stdout:flush()
+            love.event.quit(1)
+        else
+            stopAutoPlay()
+        end
+        return
+    elseif key == "w" or key == "up" or key == "space" then
         jumpQueued = true
     elseif key == "j" or key == "return" then
         attackQueued = true
@@ -289,9 +485,16 @@ function love.keypressed(key)
         local tx = love.math.random(15, 26)
         local ty = (def.movement == "fly") and love.math.random(3, 6) or 21
         spawnEnemy(def.id, tx, ty)
-    elseif key == "q" then
+    elseif key == "e" then
+        if hazards and player and player.alive then
+            if hazards:interact(player) then
+                hazards:syncSolids(tilemap)
+                navgraphDirty = true
+            end
+        end
+    elseif key == "[" then
         switchPlayerArchetype(currentArchetypeIdx - 1)
-    elseif key == "e" or key == "tab" then
+    elseif key == "]" or key == "tab" then
         switchPlayerArchetype(currentArchetypeIdx + 1)
     else
         local num = tonumber(key)
@@ -307,11 +510,28 @@ function love.textinput(text)
     end
 end
 
-local function menuEntryRect(i)
+local function menuEntryRect(row)
     local w = 480
     local x = (1280 - w) * 0.5
-    local y = 244 + (i - 1) * 44
+    local y = 244 + (row - 1) * 44
     return { x = x, y = y, w = w, h = 36 }
+end
+
+local function menuAutoRect(row)
+    local r = menuEntryRect(row)
+    return { x = r.x + r.w - 62, y = r.y + 6, w = 46, h = r.h - 12 }
+end
+
+local function menuDeleteRect(row)
+    local r = menuEntryRect(row)
+    return { x = r.x + r.w - 112, y = r.y + 6, w = 46, h = r.h - 12 }
+end
+
+local function menuVisibleRange()
+    local count = #menuEntries
+    local visible = math.min(count, MENU_VISIBLE)
+    local start = math.max(1, math.min(menuIndex - math.floor(visible / 2), count - visible + 1))
+    return start, start + visible - 1
 end
 
 local function pointInRect(px, py, r)
@@ -321,8 +541,18 @@ end
 function love.mousepressed(x, y, button)
     if mode == "menu" then
         if button == 1 then
-            for i = 1, #menuEntries do
-                if pointInRect(x, y, menuEntryRect(i)) then
+            local start, finish = menuVisibleRange()
+            for i = start, finish do
+                local row = i - start + 1
+                local entry = menuEntries[i]
+                if pointInRect(x, y, menuAutoRect(row)) then
+                    menuIndex = i
+                    startFromMenu(true)
+                    return
+                elseif entry.tag == "SAVED" and pointInRect(x, y, menuDeleteRect(row)) then
+                    deleteMenuEntry(i)
+                    return
+                elseif pointInRect(x, y, menuEntryRect(row)) then
                     menuIndex = i
                     startFromMenu()
                     return
@@ -400,7 +630,7 @@ local function buildPlayerIntent()
     return intent
 end
 
-function love.update(dt)
+local function updateGame(dt)
     dt = math.min(dt, 1 / 30)
     setup:update(dt)
     if mode == "setup" and setup:consumeLevelDirty() then
@@ -418,25 +648,75 @@ function love.update(dt)
         return
     end
 
-    foresightHeld = love.keyboard.isDown("f") and player ~= nil and player.alive
+    if autoPlay and autoBot and player then
+        syncAutoBotSim()
+        autoIntent = autoBot:update(dt)
+        if autoIntent.interact and player.alive and hazards then
+            if hazards:interact(player) then
+                hazards:syncSolids(tilemap)
+                navgraphDirty = true
+            end
+        end
+        autoElapsed = autoElapsed + dt
+    else
+        autoIntent = nil
+    end
+
+    foresightHeld = (not autoIntent) and love.keyboard.isDown("f") and player ~= nil and player.alive
 
     if hazards then
+        if hazards:consumeGeometryChanged() then
+            navgraphDirty = true
+        end
+        hazards:syncSolids(tilemap)
+        if navgraphDirty then
+            ensureNavgraph()
+        end
         hazards:applyWater(actors)
     end
 
     -- 1. Update player
     if player and player.alive then
-        local pIntent = buildPlayerIntent()
+        local pIntent
+        if autoIntent then
+            pIntent = autoIntent
+            jumpQueued = false
+            attackQueued = false
+        else
+            pIntent = buildPlayerIntent()
+        end
         player:update(dt, pIntent, tilemap, combat, platforms)
     else
         jumpQueued = false
         attackQueued = false
     end
 
+    -- 1b. Bark echoes (charge/release, expansion, push and echo sensors)
+    if bark then
+        local barkHeld
+        if autoIntent then
+            barkHeld = autoIntent.barkHeld and player ~= nil and player.alive
+        else
+            barkHeld = player ~= nil and player.alive
+                and (love.keyboard.isDown("q") or love.mouse.isDown(2))
+        end
+        bark:update(dt, player, barkHeld, actors, hazards)
+    end
+    if hazards and hazards:consumeGeometryChanged() then
+        navgraphDirty = true
+    end
+    if hazards then
+        hazards:syncSolids(tilemap)
+        if navgraphDirty then
+            ensureNavgraph()
+        end
+    end
+
     -- 2. Update enemy AI + movement/attacks
+    local threats = bark and bark:getThreats() or nil
     for _, enemy in ipairs(enemies) do
         if enemy.alive then
-            local eIntent = enemy.ai:update(dt, player, enemies, tilemap, combat, objective)
+            local eIntent = enemy.ai:update(dt, player, enemies, tilemap, combat, objective, threats)
             enemy:update(dt, eIntent, tilemap, combat, platforms)
         end
     end
@@ -447,6 +727,13 @@ function love.update(dt)
     if hazards then
         hazards:applyContacts(actors, combat)
         hazards:update(dt)
+        if hazards:consumeGeometryChanged() then
+            navgraphDirty = true
+        end
+        hazards:syncSolids(tilemap)
+        if navgraphDirty then
+            ensureNavgraph()
+        end
     end
 
     -- 4. Update projectiles & melee hitboxes
@@ -459,6 +746,47 @@ function love.update(dt)
 
     -- 6. Smooth follow camera
     updateCamera(dt)
+
+    if autoRunAll and autoPlay then
+        if not autoRunLevelDone then
+            local won = objective and objective:isWon()
+            local dead = player and not player.alive
+            local timedOut = autoElapsed >= AUTO_RUN_TIMEOUT
+            if won or dead or timedOut then
+                autoRunLevelDone = true
+                autoRunFinishTimer = 0
+                local entry = autoRunEntries[autoRunIndex]
+                local id = tostring(entry and (entry.id or entry.name) or ("level " .. autoRunIndex))
+                local status = won and "WON" or (dead and "DEFEATED" or "STUCK")
+                print(string.format("AUTO_PLAY_RESULT %s status=%s time=%.2fs hp=%d/%d",
+                    id, status, autoElapsed, math.ceil(player and player.hp or 0),
+                    player and player.maxHp or 0))
+                io.stdout:flush()
+                if not won then
+                    autoRunFailures[#autoRunFailures + 1] = id .. ":" .. status
+                end
+            end
+        else
+            autoRunFinishTimer = autoRunFinishTimer + dt
+            if autoRunFinishTimer >= 1.2 then
+                if autoRunIndex < #autoRunEntries then
+                    startAutoRunEntry(autoRunIndex + 1)
+                else
+                    finishAutoRunAll()
+                end
+            end
+        end
+    end
+end
+
+function love.update(dt)
+    if autoRunAll and autoSpeed > 1 then
+        for _ = 1, autoSpeed do
+            updateGame(1 / 60)
+        end
+    else
+        updateGame(dt)
+    end
 end
 
 local function drawHUD()
@@ -569,6 +897,29 @@ local function drawHUD()
         UI.text(bx + 9 + labelW + 10, by + 5, hint, UI.COLORS.muted)
     end
 
+    -- Bark charge meter (below the bone status chip)
+    if bark then
+        local bx, by, bw, bh = 12, 64, 210, 16
+        love.graphics.setColor(0.05, 0.06, 0.09, 0.82)
+        love.graphics.rectangle("fill", bx, by, bw, bh, 4, 4)
+        local frac = bark:getChargeFraction()
+        local tier = Bark.tierForCharge(bark:getCharge())
+        local meterColor = tier >= 3 and { 1.0, 0.88, 0.42, 1.0 }
+            or (tier == 2 and { 0.55, 0.95, 1.0, 1.0 } or { 0.72, 0.92, 1.0, 1.0 })
+        if frac > 0 then
+            love.graphics.setColor(meterColor[1], meterColor[2], meterColor[3], 0.75)
+            love.graphics.rectangle("fill", bx + 2, by + 2, (bw - 4) * frac, bh - 4, 3, 3)
+        end
+        love.graphics.setColor(0.45, 0.55, 0.68, 0.8)
+        love.graphics.rectangle("line", bx, by, bw, bh, 4, 4)
+        for _, mark in ipairs({ Bark.TIER2_CHARGE, Bark.TIER3_CHARGE }) do
+            local mxm = bx + 2 + (bw - 4) * (mark / Bark.MAX_CHARGE_TIME)
+            love.graphics.setColor(0.85, 0.92, 1.0, 0.35)
+            love.graphics.line(mxm, by + 2, mxm, by + bh - 2)
+        end
+        UI.text(bx + 8, by + 1, ("BARK  [Q / RMB hold]  T%d"):format(tier), UI.COLORS.text)
+    end
+
     -- Bottom archetype switcher (y = 704..720)
     local slotW = 1280 / #Archetypes.LIST
     for i, def in ipairs(Archetypes.LIST) do
@@ -626,6 +977,18 @@ local function drawHUD()
             or "[R] Reset · [C] Configure Enemies · [F2] Spawn More"
         love.graphics.printf(actions, rect.x, rect.y + 36, rect.w, "center")
     end
+
+    if autoPlay then
+        local label = ("AUTO PLAYTHROUGH · %s · [Esc] stop"):format(currentLevelName)
+        local fontObj = UI.font(12)
+        love.graphics.setFont(fontObj)
+        local chipW = fontObj:getWidth(label) + 20
+        love.graphics.setColor(0.05, 0.06, 0.09, 0.84)
+        love.graphics.rectangle("fill", 12, 86, chipW, 22, 4, 4)
+        UI.setColor(UI.COLORS.accent, 0.9)
+        love.graphics.rectangle("line", 12, 86, chipW, 22, 4, 4)
+        UI.text(22, 91, label, UI.COLORS.text)
+    end
 end
 
 local function drawMenu()
@@ -651,15 +1014,23 @@ local function drawMenu()
     UI.setColor(UI.COLORS.muted)
     love.graphics.printf("Select a level to play", 0, 118, 1280, "center")
 
-    -- Level list card
-    local panel = { x = 392, y = 188, w = 496, h = #menuEntries * 44 + 60 }
+    -- Level list card (scrolls when there are more entries than fit)
+    local start, finish = menuVisibleRange()
+    local visibleCount = finish - start + 1
+    local panel = { x = 392, y = 188, w = 496, h = visibleCount * 44 + 60 }
     UI.panel(panel, UI.COLORS.border)
     UI.title(panel, ("LEVELS · %d"):format(#menuEntries), UI.COLORS.border)
+    if #menuEntries > visibleCount then
+        local rangeText = ("%d-%d / %d"):format(start, finish, #menuEntries)
+        local font = love.graphics.getFont()
+        UI.text(panel.x + panel.w - 16 - font:getWidth(rangeText), panel.y + 12, rangeText, UI.COLORS.dim)
+    end
 
     local mx, my = love.mouse.getPosition()
     local font = love.graphics.getFont()
-    for i, entry in ipairs(menuEntries) do
-        local r = menuEntryRect(i)
+    for i = start, finish do
+        local entry = menuEntries[i]
+        local r = menuEntryRect(i - start + 1)
         local selected = (i == menuIndex)
         local hovered = mx >= r.x and mx <= r.x + r.w and my >= r.y and my <= r.y + r.h
         if selected then
@@ -677,11 +1048,17 @@ local function drawMenu()
         UI.setColor(selected and UI.COLORS.accent or UI.COLORS.dim, 0.75)
         love.graphics.rectangle("line", r.x, r.y, r.w, r.h, 4, 4)
 
-        local label = entry.file and ("Level · " .. entry.name) or entry.name
+        local isSaved = entry.tag == "SAVED"
+        local label = (entry.file and isSaved) and ("Level · " .. entry.name) or entry.name
         UI.text(r.x + 20, r.y + 11, label, selected and UI.COLORS.text or UI.COLORS.muted)
-        local tag = entry.file and "SAVED" or "BUILT-IN"
+        local tag = entry.tag or (entry.file and "SAVED" or "BUILT-IN")
         local tagW = font:getWidth(tag)
-        UI.text(r.x + r.w - 18 - tagW, r.y + 11, tag, selected and UI.COLORS.key or UI.COLORS.dim)
+        local tagRight = isSaved and (r.x + r.w - 120) or (r.x + r.w - 70)
+        UI.text(tagRight - tagW, r.y + 11, tag, selected and UI.COLORS.key or UI.COLORS.dim)
+        UI.button(menuAutoRect(i - start + 1), "Auto", { style = "primary" })
+        if isSaved then
+            UI.button(menuDeleteRect(i - start + 1), "Del", { style = "danger" })
+        end
         if selected then
             UI.setColor(UI.COLORS.accent)
             love.graphics.polygon("fill",
@@ -693,13 +1070,18 @@ local function drawMenu()
 
     -- Controls reminder and footer hints
     UI.setColor(UI.COLORS.dim, 0.9)
-    love.graphics.printf("A/D Move · W/Up/Space Jump · J/Click Attack · C Configure", 0, 636, 1280, "center")
+    love.graphics.printf("A/D Move · W Jump · J Attack · Hold Q/RMB Bark · E Interact · C Configure", 0, 636, 1280, "center")
     UI.divider(440, 660, 400, 0.30)
     local hints = {
         { "W/S", "Select" },
         { "Enter", "Play" },
-        { "Mouse", "Click a level" },
+        { "A", "Auto play" },
+        { "Mouse", "Click a level / Auto" },
     }
+    local selectedEntry = menuEntries[menuIndex]
+    if selectedEntry and selectedEntry.tag == "SAVED" then
+        hints[#hints + 1] = { "Del", "Delete saved" }
+    end
     local hintW = UI.hintsWidth(hints, 24)
     UI.hints((1280 - hintW) * 0.5, 672, hints, 24)
 end
@@ -770,6 +1152,14 @@ function love.draw()
 
     if objective then
         objective:drawBoneAndCarrier()
+    end
+
+    if bark then
+        bark:drawCharge(player)
+        bark:draw()
+    end
+    if hazards then
+        hazards:drawInteractPrompt(player)
     end
 
     -- 5. Projectiles & Melee Swings

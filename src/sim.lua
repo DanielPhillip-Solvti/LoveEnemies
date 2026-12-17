@@ -1,0 +1,159 @@
+local Archetypes = require("src.archetypes")
+local Tilemap = require("src.tilemap")
+local Collision = require("src.collision")
+local NavGraph = require("src.navgraph")
+local Platforms = require("src.platforms")
+local Hazards = require("src.hazards")
+local Actor = require("src.actor")
+local AI = require("src.ai")
+local Combat = require("src.combat")
+local Objective = require("src.objective")
+local Bark = require("src.bark")
+local Setup = require("src.setup")
+
+local Sim = {}
+Sim.__index = Sim
+
+function Sim.new(data, opts)
+    opts = opts or {}
+    local self = setmetatable({}, Sim)
+    local setup = Setup.new()
+    if data then
+        setup:fromData(data)
+    elseif opts.setup then
+        setup = opts.setup
+    end
+    self.setup = setup
+    self.tilemap = Tilemap.new({ layout = setup.tileLayout })
+    self.platforms = Platforms.new(setup.platformConfigs)
+    self.hazards = Hazards.new(setup.hazardConfigs)
+    self.hazards:syncSolids(self.tilemap)
+    self.navgraphDirty = false
+    self.navgraph = NavGraph.new(self.tilemap, self.platforms)
+    self.combat = Combat.new()
+    self.bark = Bark.new()
+
+    local pSpawn = setup.playerSpawn
+    local pDef = Archetypes.get(pSpawn.archetype)
+    local px, py = Setup.getWorldPos(pDef.id, pSpawn.tx, pSpawn.ty, self.tilemap)
+    self.player = Actor.new(pDef, px, py, "player", pSpawn.stats)
+    Collision.clampToTilemap(self.player, self.tilemap)
+
+    self.actors = { self.player }
+    self.enemies = {}
+    for _, sp in ipairs(setup.enemySpawns) do
+        local def = Archetypes.get(sp.archetype)
+        local ex, ey = Setup.getWorldPos(def.id, sp.tx, sp.ty, self.tilemap)
+        local enemy = Actor.new(def, ex, ey, "enemy", sp.stats)
+        Collision.clampToTilemap(enemy, self.tilemap)
+        local pcfg = sp.patrol or {}
+        local ts = Tilemap.TILE_SIZE
+        local tx1 = pcfg.tx1 or (sp.tx - 4)
+        local ty1 = pcfg.ty1 or (sp.ty - 3)
+        local tx2 = pcfg.tx2 or (sp.tx + 4)
+        local ty2 = pcfg.ty2 or (sp.ty + 3)
+        if tx1 > tx2 then tx1, tx2 = tx2, tx1 end
+        if ty1 > ty2 then ty1, ty2 = ty2, ty1 end
+        local patrol = {
+            x1 = (tx1 - 1) * ts,
+            y1 = (ty1 - 1) * ts,
+            x2 = tx2 * ts,
+            y2 = ty2 * ts,
+            aggro = pcfg.aggro or 340,
+            aggroCooldown = pcfg.aggroCooldown or 5.0,
+        }
+        enemy.ai = AI.new(enemy, self.navgraph, patrol)
+        self.actors[#self.actors + 1] = enemy
+        self.enemies[#self.enemies + 1] = enemy
+    end
+
+    local objCfg = setup.objective or {}
+    self.objective = Objective.new({
+        enabled = opts.enabled ~= nil and opts.enabled or objCfg.enabled,
+        carrierIndex = opts.carrierIndex or objCfg.carrierIndex,
+        doghouse = opts.doghouse or objCfg.doghouse,
+    })
+    self.objective:bind(self.player, self.enemies, self.tilemap, self.platforms, self.navgraph)
+
+    self.time = 0
+    self.elapsed = 0
+    return self
+end
+
+function Sim:rebuildNavgraph()
+    self.navgraph = NavGraph.new(self.tilemap, self.platforms)
+    self.navgraphDirty = false
+    for _, enemy in ipairs(self.enemies) do
+        if enemy.ai then
+            enemy.ai.navgraph = self.navgraph
+        end
+    end
+    if self.objective then
+        self.objective.navgraph = self.navgraph
+    end
+end
+
+function Sim:step(dt, intent)
+    intent = intent or {}
+    dt = math.min(dt or (1 / 60), 1 / 30)
+    self.elapsed = self.elapsed + dt
+
+    if intent.interact and self.player.alive then
+        if self.hazards:interact(self.player) then
+            self.hazards:syncSolids(self.tilemap)
+            self.navgraphDirty = true
+        end
+    end
+
+    self.platforms:update(dt)
+    if not self.navgraphDirty then
+        self.navgraph:updatePlatforms(dt)
+    end
+
+    if self.hazards:consumeGeometryChanged() then
+        self.navgraphDirty = true
+    end
+    self.hazards:syncSolids(self.tilemap)
+    if self.navgraphDirty then
+        self:rebuildNavgraph()
+    end
+    self.hazards:applyWater(self.actors)
+
+    if self.player.alive then
+        self.player:update(dt, intent, self.tilemap, self.combat, self.platforms)
+    end
+
+    self.bark:update(dt, self.player, intent.barkHeld and self.player.alive, self.actors, self.hazards)
+    if self.hazards:consumeGeometryChanged() then
+        self.navgraphDirty = true
+    end
+    self.hazards:syncSolids(self.tilemap)
+    if self.navgraphDirty then
+        self:rebuildNavgraph()
+    end
+
+    local threats = self.bark:getThreats()
+    for _, enemy in ipairs(self.enemies) do
+        if enemy.alive then
+            local eIntent = enemy.ai:update(dt, self.player, self.enemies, self.tilemap,
+                self.combat, self.objective, threats)
+            enemy:update(dt, eIntent, self.tilemap, self.combat, self.platforms)
+        end
+    end
+
+    Collision.resolveActorOverlaps(self.actors, self.tilemap)
+    self.hazards:applyContacts(self.actors, self.combat)
+    self.hazards:update(dt)
+    if self.hazards:consumeGeometryChanged() then
+        self.navgraphDirty = true
+    end
+    self.hazards:syncSolids(self.tilemap)
+    if self.navgraphDirty then
+        self:rebuildNavgraph()
+    end
+
+    self.combat:update(dt, self.tilemap, self.actors)
+    self.objective:update(dt, self.actors, self.tilemap, self.platforms, self.hazards)
+end
+
+return Sim

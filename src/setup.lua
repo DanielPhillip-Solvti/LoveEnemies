@@ -128,11 +128,18 @@ Setup.PLATFORM_FIELDS = {
     },
 }
 
-Setup.HAZARD_PANEL = { x = 876, y = 64, w = 392, h = 300 }
+Setup.HAZARD_PANEL = { x = 876, y = 64, w = 392, h = 440 }
 Setup.HAZARD_BTN_ADD_BOUNCE = { x = 886, y = 102, w = 92, h = 22 }
 Setup.HAZARD_BTN_ADD_SPIKE = { x = 982, y = 102, w = 82, h = 22 }
 Setup.HAZARD_BTN_ADD_WATER = { x = 1068, y = 102, w = 82, h = 22 }
 Setup.HAZARD_BTN_DELETE = { x = 1154, y = 102, w = 104, h = 22 }
+Setup.HAZARD_BTN_ADD_GATE = { x = 886, y = 128, w = 70, h = 22 }
+Setup.HAZARD_BTN_ADD_LEVER = { x = 960, y = 128, w = 70, h = 22 }
+Setup.HAZARD_BTN_ADD_PLATE = { x = 1034, y = 128, w = 70, h = 22 }
+Setup.HAZARD_BTN_ADD_ECHO = { x = 1108, y = 128, w = 70, h = 22 }
+Setup.HAZARD_BTN_ADD_TARGET = { x = 1182, y = 128, w = 76, h = 22 }
+
+local CHANNEL_FIELD = { key = "channel", label = "Channel", values = { "", "A", "B", "C", "D" }, decimals = 0 }
 
 Setup.HAZARD_FIELDS = {
     bounce = {
@@ -140,16 +147,44 @@ Setup.HAZARD_FIELDS = {
         { key = "h",        label = "Height",   step = 4,  min = 8,  max = 128, decimals = 0 },
         { key = "angle",    label = "Angle",    step = 15, min = 0,  max = 360, decimals = 0, wrap = 360 },
         { key = "strength", label = "Strength", step = 50, min = 100, max = 2400, decimals = 0 },
+        CHANNEL_FIELD,
+        { key = "redirectAngle", label = "Active Angle", step = 15, min = 0, max = 360, decimals = 0, wrap = 360 },
     },
     spike = {
         { key = "w",      label = "Width",  step = 8,  min = 16, max = 512, decimals = 0 },
         { key = "h",      label = "Height", step = 4,  min = 8,  max = 128, decimals = 0 },
         { key = "damage", label = "Damage", step = 5,  min = 0,  max = 200, decimals = 0 },
+        CHANNEL_FIELD,
     },
     water = {
         { key = "w",        label = "Width",     step = 8,  min = 24,  max = 640, decimals = 0 },
         { key = "h",        label = "Height",    step = 8,  min = 24,  max = 400, decimals = 0 },
         { key = "buoyancy", label = "Buoyancy",  step = 50, min = 50,  max = 2400, decimals = 0 },
+    },
+    gate = {
+        { key = "w", label = "Width", step = 4, min = 8, max = 512, decimals = 0 },
+        { key = "h", label = "Height", step = 8, min = 8, max = 512, decimals = 0 },
+        CHANNEL_FIELD,
+    },
+    lever = {
+        { key = "w", label = "Width", step = 2, min = 8, max = 128, decimals = 0 },
+        { key = "h", label = "Height", step = 2, min = 8, max = 128, decimals = 0 },
+        CHANNEL_FIELD,
+    },
+    plate = {
+        { key = "w", label = "Width", step = 4, min = 16, max = 256, decimals = 0 },
+        { key = "h", label = "Height", step = 2, min = 8, max = 64, decimals = 0 },
+        CHANNEL_FIELD,
+    },
+    echo_sensor = {
+        { key = "w", label = "Width", step = 2, min = 12, max = 128, decimals = 0 },
+        { key = "h", label = "Height", step = 2, min = 12, max = 128, decimals = 0 },
+        CHANNEL_FIELD,
+    },
+    attack_switch = {
+        { key = "w", label = "Width", step = 2, min = 12, max = 128, decimals = 0 },
+        { key = "h", label = "Height", step = 2, min = 12, max = 128, decimals = 0 },
+        CHANNEL_FIELD,
     },
 }
 
@@ -276,12 +311,12 @@ end
 
 local function hazardListRect(i)
     local p = Setup.HAZARD_PANEL
-    return { x = p.x + 10, y = p.y + 68 + (i - 1) * 20, w = p.w - 20, h = 18 }
+    return { x = p.x + 10, y = p.y + 96 + (i - 1) * 20, w = p.w - 20, h = 18 }
 end
 
 local function hazardFieldRect(i)
     local p = Setup.HAZARD_PANEL
-    return { x = p.x + 10, y = p.y + 190 + (i - 1) * 24, w = p.w - 20, h = 22 }
+    return { x = p.x + 10, y = p.y + 228 + (i - 1) * 24, w = p.w - 20, h = 22 }
 end
 
 local function hazardFieldButtonRects(i)
@@ -295,6 +330,11 @@ local function hazardLabel(kind)
     if kind == "bounce" then return "Bounce" end
     if kind == "spike" then return "Spike" end
     if kind == "water" then return "Water" end
+    if kind == "gate" then return "Gate" end
+    if kind == "lever" then return "Lever" end
+    if kind == "plate" then return "Plate" end
+    if kind == "echo_sensor" then return "Echo" end
+    if kind == "attack_switch" then return "Target" end
     return kind or "?"
 end
 
@@ -749,6 +789,16 @@ function Setup:addHazard(kind)
             kind = "water", x = worldW * 0.5, y = worldH * 0.62,
             w = 192, h = 96, buoyancy = 700,
         }
+    elseif kind == "gate" then
+        cfg = { kind = "gate", x = worldW * 0.5, y = worldH * 0.5, w = 32, h = 96, channel = "A" }
+    elseif kind == "lever" then
+        cfg = { kind = "lever", x = worldW * 0.5, y = worldH * 0.6, w = 28, h = 36, channel = "A" }
+    elseif kind == "plate" then
+        cfg = { kind = "plate", x = worldW * 0.5, y = worldH * 0.62, w = 64, h = 12, channel = "A" }
+    elseif kind == "echo_sensor" then
+        cfg = { kind = "echo_sensor", x = worldW * 0.5, y = worldH * 0.55, w = 28, h = 28, channel = "A" }
+    elseif kind == "attack_switch" then
+        cfg = { kind = "attack_switch", x = worldW * 0.5, y = worldH * 0.55, w = 28, h = 28, channel = "A" }
     else
         return
     end
@@ -793,16 +843,29 @@ function Setup:adjustHazardField(dir)
     if not fd then
         return
     end
-    local value = (cfg[fd.key] or fd.min) + fd.step * dir
-    if fd.wrap then
-        value = value % fd.wrap
-        if value < 0 then value = value + fd.wrap end
+    if fd.values then
+        local cur = cfg[fd.key] or fd.values[1]
+        local idx = 1
+        for i, v in ipairs(fd.values) do
+            if v == cur then
+                idx = i
+                break
+            end
+        end
+        idx = ((idx - 1 + dir) % #fd.values) + 1
+        cfg[fd.key] = fd.values[idx]
     else
-        value = clamp(value, fd.min, fd.max)
-    end
-    cfg[fd.key] = roundTo(value, fd.decimals)
-    if cfg.kind == "water" and (fd.key == "w" or fd.key == "h") then
-        cfg.points = nil
+        local value = (cfg[fd.key] or fd.min) + fd.step * dir
+        if fd.wrap then
+            value = value % fd.wrap
+            if value < 0 then value = value + fd.wrap end
+        else
+            value = clamp(value, fd.min, fd.max)
+        end
+        cfg[fd.key] = roundTo(value, fd.decimals)
+        if cfg.kind == "water" and (fd.key == "w" or fd.key == "h") then
+            cfg.points = nil
+        end
     end
     self:markLevelDirty()
 end
@@ -1719,6 +1782,21 @@ function Setup:mousepressed(x, y, button, tilemap, platforms)
             elseif pointInRect(x, y, Setup.HAZARD_BTN_DELETE) then
                 self:deleteSelectedHazard()
                 return nil
+            elseif pointInRect(x, y, Setup.HAZARD_BTN_ADD_GATE) then
+                self:addHazard("gate")
+                return nil
+            elseif pointInRect(x, y, Setup.HAZARD_BTN_ADD_LEVER) then
+                self:addHazard("lever")
+                return nil
+            elseif pointInRect(x, y, Setup.HAZARD_BTN_ADD_PLATE) then
+                self:addHazard("plate")
+                return nil
+            elseif pointInRect(x, y, Setup.HAZARD_BTN_ADD_ECHO) then
+                self:addHazard("echo_sensor")
+                return nil
+            elseif pointInRect(x, y, Setup.HAZARD_BTN_ADD_TARGET) then
+                self:addHazard("attack_switch")
+                return nil
             elseif pointInRect(x, y, Setup.HAZARD_PANEL) then
                 local shown = math.min(#self.hazardConfigs, 6)
                 for i = 1, shown do
@@ -2521,10 +2599,15 @@ local function drawHazardPanel(setup)
     UI.button(Setup.HAZARD_BTN_ADD_SPIKE, "+ Spike", { style = "primary" })
     UI.button(Setup.HAZARD_BTN_ADD_WATER, "+ Water", { style = "primary" })
     UI.button(Setup.HAZARD_BTN_DELETE, "Delete", { style = "danger" })
+    UI.button(Setup.HAZARD_BTN_ADD_GATE, "+ Gate", { style = "primary" })
+    UI.button(Setup.HAZARD_BTN_ADD_LEVER, "+ Lever", { style = "primary" })
+    UI.button(Setup.HAZARD_BTN_ADD_PLATE, "+ Plate", { style = "primary" })
+    UI.button(Setup.HAZARD_BTN_ADD_ECHO, "+ Echo", { style = "primary" })
+    UI.button(Setup.HAZARD_BTN_ADD_TARGET, "+ Target", { style = "primary" })
 
     local shown = math.min(#setup.hazardConfigs, 6)
     if shown == 0 then
-        UI.empty(p.x + 12, p.y + 76, p.w - 24, "No hazards yet.\nAdd a Bounce, Spike or Water above.")
+        UI.empty(p.x + 12, p.y + 96, p.w - 24, "No hazards or devices yet.\nAdd one above (gates need a trigger on a channel).")
     end
     local mx, my = love.mouse.getPosition()
     for i = 1, shown do
@@ -2546,7 +2629,8 @@ local function drawHazardPanel(setup)
         end
         UI.setColor(active and accent or UI.COLORS.dim, 0.7)
         love.graphics.rectangle("line", r.x, r.y, r.w, r.h, 3, 3)
-        local label = ("#%d  %s  %dx%d"):format(i, hazardLabel(cfg.kind), math.floor(cfg.w + 0.5), math.floor(cfg.h + 0.5))
+        local chTag = (cfg.channel and cfg.channel ~= "") and (" [" .. cfg.channel .. "]") or ""
+        local label = ("#%d  %s%s  %dx%d"):format(i, hazardLabel(cfg.kind), chTag, math.floor(cfg.w + 0.5), math.floor(cfg.h + 0.5))
         UI.text(r.x + 8, r.y + 2, label, active and UI.COLORS.text or UI.COLORS.muted)
         UI.button({ x = r.x + r.w - 24, y = r.y + 1, w = 20, h = r.h - 2 }, "X", { style = "danger" })
     end
@@ -2558,11 +2642,22 @@ local function drawHazardPanel(setup)
             local r = hazardFieldRect(i)
             local active = (i == setup.hazardFieldIndex)
             local minus, plus = hazardFieldButtonRects(i)
-            local value = cfg[fd.key] or fd.min
-            UI.fieldRow(r, fd.label, formatFieldValue(fd, value), active, minus, plus)
+            local value = cfg[fd.key]
+            if value == nil then
+                value = fd.values and fd.values[1] or fd.min
+            end
+            local valueStr
+            if fd.values then
+                valueStr = (value == "") and "None" or tostring(value)
+            elseif type(value) == "number" then
+                valueStr = formatFieldValue(fd, value)
+            else
+                valueStr = tostring(value)
+            end
+            UI.fieldRow(r, fd.label, valueStr, active, minus, plus)
         end
     else
-        UI.empty(p.x + 12, p.y + 190, p.w - 24, "Select a hazard to edit its values.\nUse the buttons above to add one.")
+        UI.empty(p.x + 12, p.y + 228, p.w - 24, "Select a hazard or device to edit its values.\nUse the buttons above to add one.")
     end
 end
 

@@ -2,6 +2,43 @@ local Levels = {}
 
 local DIR = "levels"
 
+local builtin = nil
+local builtinById = nil
+
+local function loadBuiltin()
+    if builtin ~= nil then
+        return builtin
+    end
+    builtin = {}
+    builtinById = {}
+    local ok, defs = pcall(require, "data.levels")
+    if ok and type(defs) == "table" then
+        for _, entry in ipairs(defs) do
+            if type(entry) == "table" and type(entry.id) == "string" and type(entry.data) == "table" then
+                local item = {
+                    id = entry.id,
+                    name = entry.name or entry.id,
+                    file = entry.id,
+                    data = entry.data,
+                }
+                builtin[#builtin + 1] = item
+                builtinById[item.id] = item
+            end
+        end
+    end
+    return builtin
+end
+
+function Levels.builtinEntries()
+    return loadBuiltin()
+end
+
+function Levels.builtinData(name)
+    loadBuiltin()
+    local item = name and builtinById[name]
+    return item and item.data or nil
+end
+
 local function serialize(value)
     local t = type(value)
     if t == "number" then
@@ -64,18 +101,22 @@ end
 function Levels.load(name)
     local safe = Levels.sanitize(name)
     local path = DIR .. "/" .. safe .. ".lua"
-    if not love.filesystem.getInfo(path) then
-        return nil
+    if love.filesystem.getInfo(path) then
+        local chunk, err = love.filesystem.load(path)
+        if not chunk then
+            return nil, err
+        end
+        local ok, data = pcall(chunk)
+        if not ok or type(data) ~= "table" then
+            return nil, data
+        end
+        return data
     end
-    local chunk, err = love.filesystem.load(path)
-    if not chunk then
-        return nil, err
+    local data = Levels.builtinData(name) or Levels.builtinData(safe)
+    if data then
+        return data
     end
-    local ok, data = pcall(chunk)
-    if not ok or type(data) ~= "table" then
-        return nil, data
-    end
-    return data
+    return nil
 end
 
 function Levels.delete(name)
