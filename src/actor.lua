@@ -173,14 +173,15 @@ function Actor:update(dt, intent, tilemap, combat, platforms)
     end
 
     -- Movement execution by archetype
+    local speedMul = self.speedMul or 1
     if mv.canFly then
         local len = math.sqrt(moveX * moveX + moveY * moveY)
         local ix, iy = moveX, moveY
         if len > 1.0 then
             ix, iy = moveX / len, moveY / len
         end
-        local targetVx = ix * mv.moveSpeed
-        local targetVy = iy * mv.moveSpeed
+        local targetVx = ix * mv.moveSpeed * speedMul
+        local targetVy = iy * mv.moveSpeed * speedMul
         if len > 0.05 then
             self.vx = approach(self.vx, targetVx, mv.flyAccel * dt)
             self.vy = approach(self.vy, targetVy, mv.flyAccel * dt)
@@ -199,12 +200,12 @@ function Actor:update(dt, intent, tilemap, combat, platforms)
         -- Horizontal movement
         if self.onGround then
             if mv.canWalk then
-                local targetVx = moveX * mv.moveSpeed
+                local targetVx = moveX * mv.moveSpeed * speedMul
                 self.vx = approach(self.vx, targetVx, mv.groundAccel * dt)
             elseif mv.canHop then
                 -- Jumping archetype: hops on ground instead of continuous walking
                 if math.abs(moveX) > 0.15 and self.hopTimer <= 0 and not jumpPressed then
-                    self.vx = (moveX > 0 and 1 or -1) * mv.hopVx
+                    self.vx = (moveX > 0 and 1 or -1) * mv.hopVx * speedMul
                     self.vy = -mv.hopVy
                     self.onGround = false
                     self.coyoteTimer = 0
@@ -218,7 +219,7 @@ function Actor:update(dt, intent, tilemap, combat, platforms)
             if self.wallJumpLockTimer > 0 then
                 accel = accel * 0.25
             end
-            local targetVx = moveX * mv.moveSpeed
+            local targetVx = moveX * mv.moveSpeed * speedMul
             self.vx = approach(self.vx, targetVx, accel * dt)
         end
 
@@ -229,7 +230,7 @@ function Actor:update(dt, intent, tilemap, combat, platforms)
                 self.onGround = false
                 self.coyoteTimer = 0
                 if mv.canHop and math.abs(moveX) > 0.1 then
-                    self.vx = (moveX > 0 and 1 or -1) * mv.moveSpeed
+                    self.vx = (moveX > 0 and 1 or -1) * mv.moveSpeed * speedMul
                 end
             elseif mv.canWallJump and (self.onWallLeft or self.onWallRight or self.wallCoyoteTimer > 0) then
                 local wallDir = self.onWallLeft and -1 or (self.onWallRight and 1 or self.lastWallDir)
@@ -244,7 +245,7 @@ function Actor:update(dt, intent, tilemap, combat, platforms)
                 self.vy = -mv.airJumpVy
                 self.airJumpsLeft = self.airJumpsLeft - 1
                 if math.abs(moveX) > 0.1 then
-                    self.vx = (moveX > 0 and 1 or -1) * mv.moveSpeed * 0.92
+                    self.vx = (moveX > 0 and 1 or -1) * mv.moveSpeed * 0.92 * speedMul
                 end
             end
         end
@@ -392,6 +393,14 @@ function Actor:draw(showDebugState)
             love.graphics.setColor(0.82, 0.44, 1.0, 1.0)
         elseif st == "EVADE" then
             love.graphics.setColor(1.0, 0.88, 0.25, 1.0)
+        elseif st == "PATROL" then
+            love.graphics.setColor(0.30, 0.95, 0.75, 1.0)
+        elseif st == "RETURN" then
+            love.graphics.setColor(1.0, 0.62, 0.22, 1.0)
+        elseif st == "KEEP_AWAY" then
+            love.graphics.setColor(1.0, 0.55, 0.85, 1.0)
+        elseif st == "STEAL" then
+            love.graphics.setColor(1.0, 0.80, 0.45, 1.0)
         else
             love.graphics.setColor(0.7, 0.7, 0.7, 1.0)
         end

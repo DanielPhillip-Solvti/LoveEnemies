@@ -365,6 +365,15 @@ function Hazards:applyWater(actors)
     end
 end
 
+function Hazards:isPointInWater(x, y)
+    for _, h in ipairs(self.list) do
+        if h.kind == "water" and h.polygon and Hazards.pointInPolygon(h.polygon, x, y) then
+            return true
+        end
+    end
+    return false
+end
+
 function Hazards:applyContacts(actors, combat)
     for _, h in ipairs(self.list) do
         if h.kind == "bounce" or h.kind == "spike" then

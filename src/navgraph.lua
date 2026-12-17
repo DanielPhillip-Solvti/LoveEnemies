@@ -752,6 +752,74 @@ function NavGraph:findBestEvadeNode(enemy, player, avoid)
     return bestNode, NavGraph.reconstructPath(self.nodes, prevEdge, startNode.id, bestNode.id)
 end
 
+-- Flee goal for a bone carrier: get far from the player, break line of sight,
+-- keep travel short, and avoid running toward the doghouse or dead-end corners.
+function NavGraph:findBestKeepAwayNode(enemy, player, avoid, avoidPoint, avoidRadius)
+    local movementId = enemy.movement.id
+    local startNode = self:findNearestNode(enemy.x, enemy.y, movementId, movementId ~= "fly")
+    if not startNode then
+        return nil, nil
+    end
+
+    local distMap, prevEdge = self:computeDistancesFrom(startNode.id, movementId, avoid)
+    local bestNode = nil
+    local bestScore = -math.huge
+    local avoidR = avoidRadius or 170
+
+    for _, node in ipairs(self.nodes) do
+        local travelCost = distMap[node.id]
+        if travelCost < math.huge and node.kind ~= "wall" then
+            if movementId == "fly" or node.kind == "ground" or node.kind == "platform" then
+                local dToPlayer = dist(node.x, node.y, player.x, player.y)
+                local hasLOS = Collision.hasLineOfSight(self.tilemap, node.x, node.y, player.x, player.y)
+                local score = dToPlayer - travelCost * 0.35
+
+                if not hasLOS then
+                    score = score + 140
+                end
+                if avoidPoint then
+                    local dAvoid = dist(node.x, node.y, avoidPoint.x, avoidPoint.y)
+                    if dAvoid < avoidR then
+                        score = score - (avoidR - dAvoid) * 0.9
+                    end
+                    if dAvoid < 64 then
+                        score = score - 400
+                    end
+                end
+                if node.tx <= 3 or node.tx >= self.tilemap.cols - 2 then
+                    score = score - 70
+                end
+                if node.ty <= 3 then
+                    score = score - 40
+                end
+
+                local degree = 0
+                for _, e in ipairs(self:neighbors(node.id)) do
+                    if NavGraph.canTraverseEdge(e.type, movementId) then
+                        degree = degree + 1
+                    end
+                end
+                if degree <= 1 then
+                    score = score - 120
+                end
+                if node.y < player.y then
+                    score = score + 35
+                end
+
+                if score > bestScore then
+                    bestScore = score
+                    bestNode = node
+                end
+            end
+        end
+    end
+
+    if not bestNode then
+        return nil, nil
+    end
+    return bestNode, NavGraph.reconstructPath(self.nodes, prevEdge, startNode.id, bestNode.id)
+end
+
 function NavGraph:drawDebug()
     for _, edge in ipairs(self.edges) do
         local a = self.nodes[edge.from]

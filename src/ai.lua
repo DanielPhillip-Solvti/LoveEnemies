@@ -3,6 +3,9 @@ local Collision = require("src.collision")
 local AI = {}
 AI.__index = AI
 
+AI.STEAL_RADIUS = 300
+AI.STEAL_RELEASE_RADIUS = 390
+
 local function dist(x1, y1, x2, y2)
     local dx = x2 - x1
     local dy = y2 - y1
@@ -10,7 +13,7 @@ local function dist(x1, y1, x2, y2)
 end
 
 local function edgeKey(edge)
-    if not edge then
+    if not edge or edge.from == nil or edge.to == nil then
         return nil
     end
     return edge.from .. ">" .. edge.to .. ":" .. edge.type
@@ -26,11 +29,22 @@ local function clamp(v, lo, hi)
     return v
 end
 
-function AI.new(enemy, navgraph)
+function AI.new(enemy, navgraph, patrol)
     local self = setmetatable({}, AI)
     self.enemy = enemy
     self.navgraph = navgraph
-    self.state = "CHASE" -- "CHASE", "VANTAGE", "EVADE"
+    -- Patrol area: { x1, y1, x2, y2, aggro } in world space. When nil the AI
+    -- keeps the legacy always-engaged behaviour.
+    self.patrol = patrol
+    self.aggroRange = (patrol and patrol.aggro) or 340
+    self.deaggroRange = self.aggroRange * 1.3
+    self.leashRange = self.aggroRange * 1.5
+    self.aggroCooldown = (patrol and patrol.aggroCooldown) or 5.0
+    self.aggroTimer = 0
+    self.engaged = (patrol == nil)
+    self.patrolTarget = nil
+    self.carrier = false
+    self.state = patrol and "PATROL" or "CHASE" -- "CHASE", "VANTAGE", "EVADE", "PATROL", "RETURN", "KEEP_AWAY", "STEAL"
     self.stateTimer = 0
     self.decisionTimer = love.math.random() * 0.15
     self.repathTimer = love.math.random() * 0.2
@@ -119,12 +133,196 @@ function AI:detectIncomingProjectile(combat)
     return bestThreat
 end
 
-function AI:chooseState(player, threat, allEnemies)
+-- True when (x, y) lies within the patrol bounding box, optionally grown by margin.
+function AI:isInPatrolArea(x, y, margin)
+    local p = self.patrol
+    if not p then
+        return true
+    end
+    margin = margin or 0
+    return x >= p.x1 - margin and x <= p.x2 + margin
+        and y >= p.y1 - margin and y <= p.y2 + margin
+end
+
+-- Distance from (x, y) to the patrol box (0 when inside).
+function AI:distanceToPatrolArea(x, y)
+    local p = self.patrol
+    if not p then
+        return 0
+    end
+    local nx = clamp(x, p.x1, p.x2)
+    local ny = clamp(y, p.y1, p.y2)
+    return dist(x, y, nx, ny)
+end
+
+-- Pick a random destination inside the patrol box. Flyers roam freely;
+-- grounded units target a reachable nav node inside the box.
+function AI:pickPatrolGoal(mvId)
+    local p = self.patrol
+    if not p then
+        return nil
+    end
+
+    if mvId == "fly" then
+        local gx = p.x1 + love.math.random() * (p.x2 - p.x1)
+        local gy = p.y1 + love.math.random() * (p.y2 - p.y1)
+        return { x = gx, y = gy, kind = "air", synthetic = true }
+    end
+
+    local candidates = {}
+    for _, node in ipairs(self.navgraph.nodes) do
+        if self.navgraph:isNodeValidForMovement(node, mvId)
+           and node.x >= p.x1 and node.x <= p.x2
+           and node.y >= p.y1 and node.y <= p.y2 then
+            candidates[#candidates + 1] = node
+        end
+    end
+
+    if #candidates > 0 then
+        return candidates[love.math.random(1, #candidates)]
+    end
+    local cx = (p.x1 + p.x2) * 0.5
+    local cy = (p.y1 + p.y2) * 0.5
+    return self.navgraph:findNearestNode(cx, cy, mvId, mvId ~= "fly")
+end
+
+-- Toggle bone-carrier mode: the enemy drops normal combat behaviour and flees
+-- toward keep-away nodes until the bone is knocked loose.
+function AI:setCarrier(flag)
+    flag = flag and true or false
+    if self.carrier == flag then
+        return
+    end
+    self.carrier = flag
+    self.stateTimer = 0
+    self.repathTimer = 0
+    self.path = nil
+    self.pathIndex = 2
+    self.vantageNode = nil
+    self.evadeNode = nil
+    self.goalNode = nil
+    self.progressKey = nil
+    self.progressDist = nil
+    self.progressTimer = 0
+    if flag then
+        self.state = "KEEP_AWAY"
+        self.engaged = true
+    elseif self.state == "KEEP_AWAY" then
+        if self.patrol and not self.engaged then
+            self.state = "PATROL"
+        else
+            self.state = "CHASE"
+        end
+    end
+end
+
+-- Being attacked immediately aggravates the enemy for the aggro cooldown,
+-- overriding patrol bounds and distance-based disengagement.
+function AI:provoke()
+    if not self.patrol then
+        return
+    end
+    self.engaged = true
+    self.aggroTimer = self.aggroCooldown
+    self.decisionTimer = 0
+    if self.state == "PATROL" or self.state == "RETURN" then
+        self.state = "CHASE"
+    end
+    self.stateTimer = 0
+    self.repathTimer = 0
+    self.patrolTarget = nil
+    self.path = nil
+    self.vantageNode = nil
+    self.evadeNode = nil
+end
+
+function AI:chooseState(player, threat, allEnemies, objective)
     local e = self.enemy
     local d = dist(e.x, e.y, player.x, player.y)
     local hpRatio = e.hp / e.maxHp
     local isRanged = (e.attack.id == "ranged")
     local mvId = e.movement.id
+
+    if self.carrier then
+        if self.state ~= "KEEP_AWAY" then
+            self.state = "KEEP_AWAY"
+            self.stateTimer = 0
+            self.repathTimer = 0
+            self.path = nil
+            self.vantageNode = nil
+            self.evadeNode = nil
+        end
+        return
+    end
+
+    -- Loose bone priority: nearby enemies break off to steal it before it's taken.
+    local bone = (objective and objective.state == "loose") and objective.bone or nil
+    if bone then
+        local dBone = dist(e.x, e.y, bone.x, bone.y)
+        local radius = (self.state == "STEAL") and AI.STEAL_RELEASE_RADIUS or AI.STEAL_RADIUS
+        if dBone <= radius then
+            if self.state ~= "STEAL" then
+                self.state = "STEAL"
+                self.stateTimer = 0
+                self.repathTimer = 0
+                self.path = nil
+                self.vantageNode = nil
+                self.evadeNode = nil
+                self.progressKey = nil
+                self.progressDist = nil
+                self.progressTimer = 0
+            end
+            return
+        end
+    end
+    if self.state == "STEAL" then
+        self.state = self.patrol and (self.engaged and "CHASE" or "PATROL") or "CHASE"
+        self.stateTimer = 0
+        self.repathTimer = 0
+        self.path = nil
+    end
+
+    -- --- Patrol / engagement acquisition with hysteresis + leash ---
+    if self.patrol then
+        local outsideZone = self:distanceToPatrolArea(e.x, e.y) > 0
+        local aggravated = self.aggroTimer > 0
+        if self.engaged then
+            -- Chasing beyond the patrol zone refreshes the aggro cooldown; while
+            -- aggravated the patrol zone/leash is ignored.
+            if outsideZone and player.alive and d <= self.deaggroRange then
+                self.aggroTimer = self.aggroCooldown
+                aggravated = true
+            end
+            local leashBroken = self:distanceToPatrolArea(e.x, e.y) > self.leashRange
+            local lostTarget = not player.alive or d > self.deaggroRange
+            if not aggravated and (lostTarget or leashBroken) then
+                self.engaged = false
+                self.aggroTimer = 0
+                self.vantageNode = nil
+                self.evadeNode = nil
+            end
+        elseif player.alive and d <= self.aggroRange then
+            self.engaged = true
+            self.stateTimer = 0
+            self.repathTimer = 0
+        end
+
+        if not self.engaged then
+            -- Small tolerance matches nav waypoint arrival radius so an enemy
+            -- stopping just shy of an edge goal isn't stuck in RETURN forever.
+            local desired = self:isInPatrolArea(e.x, e.y, 12) and "PATROL" or "RETURN"
+            if self.state ~= desired then
+                self.state = desired
+                self.stateTimer = 0
+                self.repathTimer = 0
+                self.vantageNode = nil
+                self.evadeNode = nil
+                self.patrolTarget = nil
+                self.path = nil
+            end
+            return
+        end
+    end
 
     -- Hysteresis: keep current state briefly unless urgent threat occurs
     local urgentEvade = (threat ~= nil and hpRatio < 0.85)
@@ -194,7 +392,48 @@ function AI:chooseState(player, threat, allEnemies)
     end
 end
 
-function AI:recomputePath(player, allEnemies)
+-- Path toward the current patrol goal (PATROL) or back into the patrol area
+-- (RETURN). Reuses the same navgraph traversal as combat pathing.
+function AI:recomputePatrolPath(startNode, mvId, avoid)
+    local e = self.enemy
+    local p = self.patrol
+    if not p then
+        self.path = nil
+        return
+    end
+
+    local goal = self.patrolTarget
+    if self.state == "RETURN" then
+        local gx = clamp(e.x, p.x1, p.x2)
+        local gy = clamp(e.y, p.y1, p.y2)
+        goal = self.navgraph:findNearestNode(gx, gy, mvId, mvId ~= "fly")
+    elseif not goal or not self:isInPatrolArea(goal.x, goal.y, 8) then
+        goal = self:pickPatrolGoal(mvId)
+    end
+    self.patrolTarget = goal
+
+    if not goal then
+        self.path = nil
+        return
+    end
+
+    self.goalNode = goal
+    if goal.synthetic then
+        self.path = { { node = goal, edge = { type = "fly" } } }
+        self.pathIndex = 1
+        return
+    end
+
+    local path = self.navgraph:findPath(startNode.id, goal.id, mvId, avoid)
+    if not path then
+        local _, appPath = self.navgraph:findBestApproachNode(startNode.id, goal.x, goal.y, mvId, avoid)
+        path = appPath
+    end
+    self.path = path
+    self.pathIndex = 2
+end
+
+function AI:recomputePath(player, allEnemies, objective)
     local e = self.enemy
     local mvId = e.movement.id
     local avoid = self:pruneAvoid()
@@ -207,6 +446,46 @@ function AI:recomputePath(player, allEnemies)
     self.vantageNode = nil
     self.evadeNode = nil
     self.goalNode = nil
+
+    if self.state == "PATROL" or self.state == "RETURN" then
+        self:recomputePatrolPath(startNode, mvId, avoid)
+        return
+    end
+
+    if self.state == "KEEP_AWAY" then
+        local avoidPoint = objective and objective.doghouse
+        local kNode, kPath = self.navgraph:findBestKeepAwayNode(e, player, avoid, avoidPoint)
+        self.evadeNode = kNode
+        self.goalNode = kNode
+        if kNode and kPath and #kPath >= 2 then
+            self.path = kPath
+            self.pathIndex = 2
+        else
+            self.path = nil
+        end
+        return
+    end
+
+    if self.state == "STEAL" then
+        local bone = (objective and objective.state == "loose") and objective.bone or nil
+        if bone then
+            local goalNode = self.navgraph:findNearestNode(bone.x, bone.y, mvId, mvId ~= "fly")
+            if goalNode then
+                local path = self.navgraph:findPath(startNode.id, goalNode.id, mvId, avoid)
+                if not path then
+                    local appNode, appPath = self.navgraph:findBestApproachNode(startNode.id, bone.x, bone.y, mvId, avoid)
+                    goalNode = appNode
+                    path = appPath
+                end
+                self.goalNode = goalNode
+                self.path = path
+                self.pathIndex = 2
+                return
+            end
+        end
+        self.path = nil
+        return
+    end
 
     if self.state == "VANTAGE" then
         local vNode, vPath = self.navgraph:findBestVantageNode(e, player, allEnemies, avoid)
@@ -418,7 +697,7 @@ function AI:stepPathFollowing(intent, tilemap)
     return true
 end
 
-function AI:update(dt, player, allEnemies, tilemap, combat)
+function AI:update(dt, player, allEnemies, tilemap, combat, objective)
     local e = self.enemy
     local intent = {
         moveX = 0,
@@ -435,6 +714,7 @@ function AI:update(dt, player, allEnemies, tilemap, combat)
     end
 
     self.stateTimer = math.max(0, self.stateTimer - dt)
+    self.aggroTimer = math.max(0, self.aggroTimer - dt)
     self.decisionTimer = self.decisionTimer - dt
     self.repathTimer = self.repathTimer - dt
     self.dodgeCooldown = math.max(0, self.dodgeCooldown - dt)
@@ -450,12 +730,25 @@ function AI:update(dt, player, allEnemies, tilemap, combat)
 
     if self.decisionTimer <= 0 or threat ~= nil then
         self.decisionTimer = 0.18
-        self:chooseState(player, threat, allEnemies)
+        self:chooseState(player, threat, allEnemies, objective)
     end
 
-    if self.repathTimer <= 0 or not self.path then
-        self.repathTimer = (self.state == "EVADE") and 0.22 or 0.30
-        self:recomputePath(player, allEnemies)
+    if self.state == "PATROL" then
+        -- Patrol keeps its current path until arrival/idle timer; only replan
+        -- when there is no path and the short pause has elapsed.
+        if not self.path and self.repathTimer <= 0 then
+            self.repathTimer = 0.6
+            self:recomputePath(player, allEnemies, objective)
+        end
+    elseif self.repathTimer <= 0 or not self.path then
+        if self.state == "STEAL" then
+            self.repathTimer = 0.18
+        elseif self.state == "EVADE" or self.state == "KEEP_AWAY" then
+            self.repathTimer = 0.22
+        else
+            self.repathTimer = 0.30
+        end
+        self:recomputePath(player, allEnemies, objective)
     end
 
     -- Progress watchdog for airborne traversal edges. If a jump/wall-jump edge
@@ -484,9 +777,11 @@ function AI:update(dt, player, allEnemies, tilemap, combat)
         self.progressTimer = 0
     end
 
-    -- Local stuck detection
+    -- Local stuck detection (skip while idling between patrol waypoints)
     local moved = dist(e.x, e.y, self.lastPosX, self.lastPosY)
-    if moved < 10 * dt then
+    if self.state == "PATROL" and not self.path then
+        self.stuckTimer = 0
+    elseif moved < 10 * dt then
         self.stuckTimer = self.stuckTimer + dt
         if self.stuckTimer > 0.65 then
             self.stuckTimer = 0
@@ -495,6 +790,7 @@ function AI:update(dt, player, allEnemies, tilemap, combat)
             if isJumpEdge(stuckEdge) then
                 self:markEdgeFailed(stuckEdge)
             else
+                self.path = nil
                 self.repathTimer = 0
             end
             if e.movement.canJump and (e.onGround or e.airJumpsLeft > 0) then
@@ -511,12 +807,19 @@ function AI:update(dt, player, allEnemies, tilemap, combat)
     local dToPlayer = dist(e.x, e.y, player.x, player.y)
     local mv = e.movement
     local atk = e.attack
+    local bone = (self.state == "STEAL" and objective and objective.state == "loose") and objective.bone or nil
+    local dBone = bone and dist(e.x, e.y, bone.x, bone.y) or math.huge
 
     -- Direct local override when very close with clear LOS (crisp responsive combat)
     local useDirectChase = (self.state == "CHASE")
         and self.hasLOS
         and dToPlayer < 175
         and (mv.canFly or math.abs(player.y - e.y) < 34)
+    local useDirectSteal = (self.state == "STEAL")
+        and bone ~= nil
+        and dBone < 150
+        and ((mv.canFly and Collision.hasLineOfSight(tilemap, e.x, e.y, bone.x, bone.y))
+            or (not mv.canFly and math.abs(bone.y - e.y) < 42))
 
     if useDirectChase then
         local dx = player.x - e.x
@@ -528,6 +831,22 @@ function AI:update(dt, player, allEnemies, tilemap, combat)
         else
             if math.abs(dx) > atk.preferredMaxDist * 0.75 then
                 intent.moveX = (dx > 0) and 1 or -1
+            end
+        end
+    elseif useDirectSteal then
+        local dx = bone.x - e.x
+        local dy = bone.y - e.y
+        if mv.canFly then
+            local len = math.max(1, math.sqrt(dx * dx + dy * dy))
+            intent.moveX = dx / len
+            intent.moveY = dy / len
+        else
+            if math.abs(dx) > 3 then
+                intent.moveX = (dx > 0) and 1 or -1
+            end
+            if dy < -26 and mv.canJump and (e.onGround or e.coyoteTimer > 0) then
+                intent.jumpPressed = true
+                intent.jumpHeld = true
             end
         end
     elseif self.state == "VANTAGE" and self.vantageNode and dist(e.x, e.y, self.vantageNode.x, self.vantageNode.y) < 28 then
@@ -543,17 +862,41 @@ function AI:update(dt, player, allEnemies, tilemap, combat)
         end
     else
         local ok = self:stepPathFollowing(intent, tilemap)
-        if not ok and self.state == "EVADE" then
-            -- Fallback local flee vector away from player
-            local fleeX = e.x - player.x
-            local fleeY = e.y - player.y
-            local len = math.max(1, math.sqrt(fleeX * fleeX + fleeY * fleeY))
-            if mv.canFly then
-                intent.moveX = fleeX / len
-                intent.moveY = fleeY / len
+        if (not ok or not self.path) and (self.state == "EVADE" or self.state == "KEEP_AWAY" or self.state == "STEAL") then
+            if self.state == "STEAL" and bone then
+                -- Fallback direct chase toward the loose bone
+                local dx = bone.x - e.x
+                local dy = bone.y - e.y
+                if mv.canFly then
+                    local len = math.max(1, math.sqrt(dx * dx + dy * dy))
+                    intent.moveX = dx / len
+                    intent.moveY = dy / len
+                else
+                    if math.abs(dx) > 2 then
+                        intent.moveX = (dx > 0) and 1 or -1
+                    end
+                    if dy < -26 and mv.canJump and (e.onGround or e.coyoteTimer > 0) then
+                        intent.jumpPressed = true
+                        intent.jumpHeld = true
+                    end
+                end
             else
-                intent.moveX = (fleeX >= 0) and 1 or -1
+                -- Fallback local flee vector away from player
+                local fleeX = e.x - player.x
+                local fleeY = e.y - player.y
+                local len = math.max(1, math.sqrt(fleeX * fleeX + fleeY * fleeY))
+                if mv.canFly then
+                    intent.moveX = fleeX / len
+                    intent.moveY = fleeY / len
+                else
+                    intent.moveX = (fleeX >= 0) and 1 or -1
+                end
             end
+        end
+        if self.state == "PATROL" and self.path and self.pathIndex > #self.path then
+            self.path = nil
+            self.patrolTarget = nil
+            self.repathTimer = 0.6 + love.math.random() * 1.2
         end
     end
 
@@ -586,29 +929,31 @@ function AI:update(dt, player, allEnemies, tilemap, combat)
         intent.moveX = clamp(sepX, -1, 1)
     end
 
-    -- Combat aiming & attack execution
-    if atk.id == "ranged" then
-        -- Runtime velocity lead prediction
-        local leadT = clamp(dToPlayer / atk.projectileSpeed * 0.65, 0, 0.45)
-        local predX = player.x + player.vx * leadT
-        local predY = player.y + player.vy * leadT * 0.5
-        if Collision.hasLineOfSight(tilemap, e.x, e.y, predX, predY) then
-            intent.aimX = predX
-            intent.aimY = predY
+    -- Combat aiming & attack execution (carriers flee, stealers chase the bone)
+    if self.state ~= "KEEP_AWAY" and self.state ~= "STEAL" then
+        if atk.id == "ranged" then
+            -- Runtime velocity lead prediction
+            local leadT = clamp(dToPlayer / atk.projectileSpeed * 0.65, 0, 0.45)
+            local predX = player.x + player.vx * leadT
+            local predY = player.y + player.vy * leadT * 0.5
+            if Collision.hasLineOfSight(tilemap, e.x, e.y, predX, predY) then
+                intent.aimX = predX
+                intent.aimY = predY
+            else
+                intent.aimX = player.x
+                intent.aimY = player.y
+            end
+
+            if self.engaged and self.hasLOS and dToPlayer <= 560 and e.attackCooldown <= 0 then
+                intent.attackPressed = true
+            end
         else
+            -- Close combat
             intent.aimX = player.x
             intent.aimY = player.y
-        end
-
-        if self.hasLOS and dToPlayer <= 560 and e.attackCooldown <= 0 then
-            intent.attackPressed = true
-        end
-    else
-        -- Close combat
-        intent.aimX = player.x
-        intent.aimY = player.y
-        if self.hasLOS and dToPlayer <= atk.range + 22 and e.attackCooldown <= 0 then
-            intent.attackPressed = true
+            if self.engaged and self.hasLOS and dToPlayer <= atk.range + 22 and e.attackCooldown <= 0 then
+                intent.attackPressed = true
+            end
         end
     end
 
@@ -621,12 +966,33 @@ function AI:drawDebug(player)
         return
     end
 
+    -- Draw patrol area bounds
+    if self.patrol then
+        local p = self.patrol
+        if self.aggroTimer > 0 then
+            love.graphics.setColor(1.0, 0.35, 0.32, 0.75)
+        elseif self.state == "RETURN" then
+            love.graphics.setColor(1.0, 0.62, 0.22, 0.75)
+        else
+            love.graphics.setColor(0.30, 0.95, 0.75, 0.55)
+        end
+        love.graphics.rectangle("line", p.x1, p.y1, p.x2 - p.x1, p.y2 - p.y1)
+    end
+
     -- Draw planned traversal path
     if self.path and #self.path >= 2 then
         if self.state == "CHASE" then
             love.graphics.setColor(1.0, 0.35, 0.32, 0.85)
         elseif self.state == "VANTAGE" then
             love.graphics.setColor(0.84, 0.48, 1.0, 0.85)
+        elseif self.state == "PATROL" then
+            love.graphics.setColor(0.30, 0.95, 0.75, 0.85)
+        elseif self.state == "RETURN" then
+            love.graphics.setColor(1.0, 0.62, 0.22, 0.85)
+        elseif self.state == "KEEP_AWAY" then
+            love.graphics.setColor(1.0, 0.55, 0.85, 0.9)
+        elseif self.state == "STEAL" then
+            love.graphics.setColor(1.0, 0.80, 0.45, 0.9)
         else
             love.graphics.setColor(1.0, 0.88, 0.28, 0.85)
         end

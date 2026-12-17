@@ -10,6 +10,8 @@ local Platforms = require("src.platforms")
 local Hazards = require("src.hazards")
 local Decor = require("src.decor")
 local Levels = require("src.levels")
+local Objective = require("src.objective")
+local UI = require("src.ui")
 
 local tilemap
 local navgraph
@@ -18,10 +20,12 @@ local setup
 local platforms
 local hazards
 local decor
+local objective
 local player
 local actors
 local enemies
 local mode = "menu" -- "menu", "setup" or "playing"
+local foresightHeld = false
 local menuEntries = {}
 local menuIndex = 1
 local showFullDebug = false
@@ -91,12 +95,28 @@ local function ensureNavgraph()
     end
 end
 
-local function spawnEnemy(archetypeId, tx, ty, stats)
+local function spawnEnemy(archetypeId, tx, ty, stats, patrolCfg)
     local def = Archetypes.get(archetypeId)
     local x, y = Setup.getWorldPos(def.id, tx, ty, tilemap)
     local enemy = Actor.new(def, x, y, "enemy", stats)
     Collision.clampToTilemap(enemy, tilemap)
-    enemy.ai = AI.new(enemy, navgraph)
+    local pcfg = patrolCfg or {}
+    local ts = Tilemap.TILE_SIZE
+    local tx1 = pcfg.tx1 or (tx - 4)
+    local ty1 = pcfg.ty1 or (ty - 3)
+    local tx2 = pcfg.tx2 or (tx + 4)
+    local ty2 = pcfg.ty2 or (ty + 3)
+    if tx1 > tx2 then tx1, tx2 = tx2, tx1 end
+    if ty1 > ty2 then ty1, ty2 = ty2, ty1 end
+    local patrol = {
+        x1 = (tx1 - 1) * ts,
+        y1 = (ty1 - 1) * ts,
+        x2 = tx2 * ts,
+        y2 = ty2 * ts,
+        aggro = pcfg.aggro or 340,
+        aggroCooldown = pcfg.aggroCooldown or 5.0,
+    }
+    enemy.ai = AI.new(enemy, navgraph, patrol)
     actors[#actors + 1] = enemy
     enemies[#enemies + 1] = enemy
     return enemy
@@ -125,11 +145,20 @@ local function startLevelFromSetup()
     actors[#actors + 1] = player
 
     for _, sp in ipairs(setup.enemySpawns) do
-        spawnEnemy(sp.archetype, sp.tx, sp.ty, sp.stats)
+        spawnEnemy(sp.archetype, sp.tx, sp.ty, sp.stats, sp.patrol)
     end
+
+    local objCfg = setup.objective
+    objective = Objective.new({
+        enabled = objCfg and objCfg.enabled,
+        carrierIndex = objCfg and objCfg.carrierIndex,
+        doghouse = objCfg and objCfg.doghouse,
+    })
+    objective:bind(player, enemies, tilemap, platforms, navgraph)
 
     jumpQueued = false
     attackQueued = false
+    foresightHeld = false
     snapCamera()
     mode = "playing"
 end
@@ -139,8 +168,10 @@ local function enterSetupMode()
     platforms:reset()
     actors = {}
     enemies = {}
+    objective = nil
     jumpQueued = false
     attackQueued = false
+    foresightHeld = false
     mode = "setup"
 end
 
@@ -148,10 +179,12 @@ local function enterMenuMode()
     combat:clear()
     actors = {}
     enemies = {}
+    objective = nil
     player = nil
     camX, camY = 0, 0
     jumpQueued = false
     attackQueued = false
+    foresightHeld = false
     mode = "menu"
     menuEntries = { { name = "Default Level", file = nil } }
     for _, name in ipairs(Levels.list()) do
@@ -385,6 +418,8 @@ function love.update(dt)
         return
     end
 
+    foresightHeld = love.keyboard.isDown("f") and player ~= nil and player.alive
+
     if hazards then
         hazards:applyWater(actors)
     end
@@ -401,7 +436,7 @@ function love.update(dt)
     -- 2. Update enemy AI + movement/attacks
     for _, enemy in ipairs(enemies) do
         if enemy.alive then
-            local eIntent = enemy.ai:update(dt, player, enemies, tilemap, combat)
+            local eIntent = enemy.ai:update(dt, player, enemies, tilemap, combat, objective)
             enemy:update(dt, eIntent, tilemap, combat, platforms)
         end
     end
@@ -417,15 +452,22 @@ function love.update(dt)
     -- 4. Update projectiles & melee hitboxes
     combat:update(dt, tilemap, actors)
 
-    -- 5. Smooth follow camera
+    -- 5. Bone objective: pickups, delivery, recoverable failure
+    if objective then
+        objective:update(dt, actors, tilemap, platforms, hazards)
+    end
+
+    -- 6. Smooth follow camera
     updateCamera(dt)
 end
 
 local function drawHUD()
+    love.graphics.setFont(UI.font(12))
+
     local mv = player.movement
     local atk = player.attack
     local aliveEnemies = 0
-    local counts = { CHASE = 0, VANTAGE = 0, EVADE = 0 }
+    local counts = { CHASE = 0, VANTAGE = 0, EVADE = 0, PATROL = 0, RETURN = 0, KEEP_AWAY = 0 }
     for _, e in ipairs(enemies) do
         if e.alive then
             aliveEnemies = aliveEnemies + 1
@@ -433,63 +475,130 @@ local function drawHUD()
             counts[st] = (counts[st] or 0) + 1
         end
     end
+    local mx, my = love.mouse.getPosition()
+    local font = love.graphics.getFont()
 
-    -- Top HUD strip inside top solid wall (0..32)
-    love.graphics.setColor(0.06, 0.07, 0.10, 0.85)
-    love.graphics.rectangle("fill", 8, 4, 1162, 24)
+    -- Top HUD strip (0..32)
+    love.graphics.setColor(0.05, 0.06, 0.09, 0.88)
+    love.graphics.rectangle("fill", 8, 4, 1162, 24, 4, 4)
+    UI.setColor(UI.COLORS.accent, 0.9)
+    love.graphics.rectangle("fill", 8, 8, 3, 16, 1, 1)
 
-    love.graphics.setColor(0.88, 0.94, 1.0, 1.0)
-    local playerInfo = ("PLAYER [%d/8]: %s (%s + %s)  HP: %d/%d  AirJumps: %d"):format(
-        currentArchetypeIdx,
-        player.archetype.name,
-        mv.label,
-        atk.label,
-        math.ceil(player.hp),
-        player.maxHp,
-        player.airJumpsLeft or 0
-    )
-    love.graphics.print(playerInfo, 16, 9)
+    -- Player summary
+    local x = 18
+    local playerTag = ("PLAYER [%d/8]"):format(currentArchetypeIdx)
+    UI.text(x, 9, playerTag, UI.COLORS.accent)
+    x = x + font:getWidth(playerTag) + 8
+    UI.text(x, 9, player.archetype.name, UI.COLORS.text)
+    x = x + font:getWidth(player.archetype.name)
+    local roleText = (" · %s + %s"):format(mv.label, atk.label)
+    UI.text(x, 9, roleText, UI.COLORS.dim)
+    x = x + font:getWidth(roleText) + 16
 
-    local aiInfo = ("ENEMIES: %d  |  CHASE:%d  VANTAGE:%d  EVADE:%d  |  [F1/V] Nav:%s  [F2] +Enemy  [R] Reset"):format(
-        aliveEnemies,
-        counts.CHASE,
-        counts.VANTAGE,
-        counts.EVADE,
-        showFullDebug and "ON" or "OFF"
-    )
-    love.graphics.setColor(0.82, 0.86, 0.92, 0.95)
-    love.graphics.print(aiInfo, 520, 9)
+    local hpFrac = (player.maxHp > 0) and (player.hp / player.maxHp) or 0
+    local hpColor = hpFrac > 0.5 and UI.COLORS.good or (hpFrac > 0.25 and UI.COLORS.warn or UI.COLORS.danger)
+    local hpText = ("HP %d/%d"):format(math.ceil(player.hp), player.maxHp)
+    UI.text(x, 9, hpText, hpColor)
+    x = x + font:getWidth(hpText) + 10
+    local jumpText = ("Jumps %d"):format(player.airJumpsLeft or 0)
+    UI.text(x, 9, jumpText, UI.COLORS.muted)
+    x = x + font:getWidth(jumpText) + 14
+    UI.vline(x, 9, 14, UI.COLORS.dim)
+    x = x + 12
 
-    -- [C] Setup button
-    love.graphics.setColor(0.18, 0.24, 0.34, 1.0)
-    love.graphics.rectangle("fill", BTN_SETUP.x, BTN_SETUP.y, BTN_SETUP.w, BTN_SETUP.h)
-    love.graphics.setColor(0.55, 0.78, 1.0, 1.0)
-    love.graphics.rectangle("line", BTN_SETUP.x, BTN_SETUP.y, BTN_SETUP.w, BTN_SETUP.h)
-    love.graphics.setColor(1, 1, 1, 1)
-    love.graphics.printf("[C] Setup", BTN_SETUP.x, BTN_SETUP.y + 5, BTN_SETUP.w, "center")
-
-    -- Bottom Archetype Switcher Bar (y = 704..720)
-    local slotW = 1280 / #Archetypes.LIST
-    for i, def in ipairs(Archetypes.LIST) do
-        local x = (i - 1) * slotW
-        local selected = (i == currentArchetypeIdx)
-        if selected then
-            love.graphics.setColor(0.18, 0.56, 0.72, 1.0)
-        else
-            love.graphics.setColor(0.11, 0.13, 0.17, 1.0)
-        end
-        love.graphics.rectangle("fill", x + 1, 705, slotW - 2, 14)
-        love.graphics.setColor(selected and 0.85 or 0.35, selected and 0.98 or 0.40, selected and 1.0 or 0.48, 1.0)
-        love.graphics.rectangle("line", x + 1, 705, slotW - 2, 14)
-
-        love.graphics.setColor(selected and 1.0 or 0.78, selected and 1.0 or 0.82, selected and 1.0 or 0.88, 1.0)
-        local label = ("[%s] %s"):format(def.key, def.name)
-        love.graphics.print(label, x + 6, 705)
+    -- Enemy state counters
+    local enemyText = ("ENEMIES %d"):format(aliveEnemies)
+    UI.text(x, 9, enemyText, UI.COLORS.text)
+    x = x + font:getWidth(enemyText) + 12
+    local stateDefs = {
+        { key = "CHASE", countKey = "CHASE", color = { 1.0, 0.48, 0.48, 1.0 } },
+        { key = "VANT", countKey = "VANTAGE", color = { 0.78, 0.62, 1.0, 1.0 } },
+        { key = "EVADE", countKey = "EVADE", color = { 1.0, 0.82, 0.38, 1.0 } },
+        { key = "PATROL", countKey = "PATROL", color = { 0.30, 0.95, 0.75, 1.0 } },
+        { key = "RET", countKey = "RETURN", color = { 1.0, 0.62, 0.22, 1.0 } },
+    }
+    for _, sd in ipairs(stateDefs) do
+        local n = counts[sd.countKey] or 0
+        local label = sd.key .. " " .. n
+        local c = sd.color
+        UI.text(x, 9, label, { c[1], c[2], c[3], n > 0 and 1.0 or 0.45 })
+        x = x + font:getWidth(label) + 10
     end
 
-    -- Aim reticle for player (simple circle)
+    -- Right-aligned control hints
+    local rightHints = {
+        { "F1", "Nav " .. (showFullDebug and "ON" or "OFF") },
+        { "F2", "+Enemy" },
+        { "R", "Reset" },
+    }
+    local rightW = UI.hintsWidth(rightHints, 14)
+    UI.hints(1160 - rightW, 9, rightHints, 14)
+
+    -- [C] Setup button
+    UI.button(BTN_SETUP, "[C] Setup", { style = "ghost" })
+
+    -- Objective status chip (below the top strip, top-left)
+    if objective and objective.state ~= "disabled" then
+        local status = objective:getStatus()
+        local statusColor = { 1.0, 0.62, 0.9, 1.0 }
+        if status == "YOU" then
+            statusColor = { 0.35, 0.95, 1.0, 1.0 }
+        elseif status == "DELIVERED" then
+            statusColor = UI.COLORS.good
+        elseif status == "LOOSE" then
+            statusColor = { 1.0, 0.85, 0.35, 1.0 }
+        end
+        local label = ("BONE · %s"):format(status)
+        local hint = ""
+        if status == "CARRIER" then
+            hint = "[F] hold to sniff flee path · hit carrier to drop it"
+        elseif status == "LOOSE" then
+            hint = "grab it before a creature does"
+        elseif status == "YOU" then
+            hint = "carry it to the doghouse"
+        end
+        local labelW = font:getWidth(label)
+        local hintW = font:getWidth(hint)
+        local bx, by, bh = 12, 36, 22
+        local bw = labelW + hintW + 28
+        love.graphics.setColor(0.05, 0.06, 0.09, 0.82)
+        love.graphics.rectangle("fill", bx, by, bw, bh, 4, 4)
+        love.graphics.setColor(statusColor[1], statusColor[2], statusColor[3], 0.55)
+        love.graphics.rectangle("line", bx, by, bw, bh, 4, 4)
+        UI.text(bx + 9, by + 5, label, statusColor)
+        UI.text(bx + 9 + labelW + 10, by + 5, hint, UI.COLORS.muted)
+    end
+
+    -- Bottom archetype switcher (y = 704..720)
+    local slotW = 1280 / #Archetypes.LIST
+    for i, def in ipairs(Archetypes.LIST) do
+        local sx = (i - 1) * slotW
+        local selected = (i == currentArchetypeIdx)
+        local hovered = my >= 704 and mx >= sx and mx < sx + slotW
+        if selected then
+            love.graphics.setColor(0.12, 0.38, 0.52, 1.0)
+        elseif hovered then
+            love.graphics.setColor(0.15, 0.18, 0.24, 1.0)
+        else
+            love.graphics.setColor(0.10, 0.12, 0.16, 1.0)
+        end
+        love.graphics.rectangle("fill", sx + 1, 705, slotW - 2, 14, 2, 2)
+        if selected then
+            love.graphics.setColor(UI.COLORS.accent)
+            love.graphics.rectangle("fill", sx + 4, 705, slotW - 8, 2, 1, 1)
+        end
+        love.graphics.setColor(selected and UI.COLORS.accent or UI.COLORS.dim, selected and 1.0 or 0.4)
+        love.graphics.rectangle("line", sx + 1, 705, slotW - 2, 14, 2, 2)
+        local keyText = "[" .. def.key .. "]"
+        love.graphics.setColor(selected and UI.COLORS.key or UI.COLORS.dim)
+        love.graphics.print(keyText, sx + 6, 705)
+        local kw = font:getWidth(keyText)
+        love.graphics.setColor(selected and UI.COLORS.text or UI.COLORS.muted)
+        love.graphics.print(def.name, sx + 6 + kw + 4, 705)
+    end
+
+    -- Aim reticle
     if player.alive then
-        local mx, my = love.mouse.getPosition()
         if my >= 32 and my < 704 then
             love.graphics.setColor(0.45, 0.95, 1.0, 0.75)
             love.graphics.circle("line", mx, my, 5)
@@ -497,53 +606,102 @@ local function drawHUD()
     end
 
     -- End-state banner
-    if not player.alive or (#enemies > 0 and aliveEnemies == 0) then
-        local msg = (not player.alive)
-            and "PLAYER DEFEATED — [R] Respawn  |  [C] Configure Enemies"
-            or "ALL ENEMIES CLEARED — [R] Reset  |  [C] Configure Enemies  |  [F2] Spawn More"
-        love.graphics.setColor(0.05, 0.06, 0.09, 0.88)
-        love.graphics.rectangle("fill", 330, 320, 620, 44)
-        love.graphics.setColor(1, 1, 1, 1)
-        love.graphics.rectangle("line", 330, 320, 620, 44)
-        love.graphics.printf(msg, 330, 335, 620, "center")
+    local defeated = not player.alive
+    local objectiveActive = objective and objective.state ~= "disabled"
+    local objectiveWon = objectiveActive and objective:isWon()
+    local legacyCleared = (not objectiveActive) and (#enemies > 0 and aliveEnemies == 0)
+    if defeated or objectiveWon or legacyCleared then
+        local accent = defeated and UI.COLORS.danger or UI.COLORS.good
+        local rect = { x = 330, y = 318, w = 620, h = 64 }
+        UI.panel(rect, accent)
+        UI.setColor(accent)
+        love.graphics.setFont(UI.font(14))
+        local title = defeated and "PLAYER DEFEATED"
+            or (objectiveWon and "BONE RECOVERED" or "ALL ENEMIES CLEARED")
+        love.graphics.printf(title, rect.x, rect.y + 12, rect.w, "center")
+        love.graphics.setFont(font)
+        UI.setColor(UI.COLORS.muted)
+        local actions = defeated
+            and "[R] Respawn · [C] Configure Enemies"
+            or "[R] Reset · [C] Configure Enemies · [F2] Spawn More"
+        love.graphics.printf(actions, rect.x, rect.y + 36, rect.w, "center")
     end
 end
 
 local function drawMenu()
-    love.graphics.clear(0.06, 0.07, 0.10)
+    love.graphics.setFont(UI.font(12))
+    love.graphics.clear(0.05, 0.06, 0.09)
 
-    love.graphics.setColor(0.20, 0.24, 0.32, 1.0)
+    -- Header band
+    love.graphics.setColor(0.08, 0.11, 0.16, 0.95)
+    love.graphics.rectangle("fill", 0, 0, 1280, 156)
+    love.graphics.setColor(0.20, 0.26, 0.36, 1.0)
     love.graphics.rectangle("fill", 0, 0, 1280, 4)
-    love.graphics.rectangle("fill", 0, 716, 1280, 4)
+    UI.setColor(UI.COLORS.accent, 0.55)
+    love.graphics.rectangle("fill", 0, 154, 1280, 2)
 
-    love.graphics.setColor(0.92, 0.96, 1.0, 1.0)
-    love.graphics.printf("TRAVERSAL AI — PLATFORMER SHOWCASE", 0, 90, 1280, "center")
+    local prevFont = love.graphics.getFont()
+    love.graphics.setFont(UI.font(26))
+    UI.setColor(UI.COLORS.text)
+    love.graphics.printf("TRAVERSAL AI", 0, 42, 1280, "center")
+    love.graphics.setFont(UI.font(14))
+    UI.setColor(UI.COLORS.accent)
+    love.graphics.printf("PLATFORMER SHOWCASE", 0, 82, 1280, "center")
+    love.graphics.setFont(prevFont)
+    UI.setColor(UI.COLORS.muted)
+    love.graphics.printf("Select a level to play", 0, 118, 1280, "center")
 
-    love.graphics.setColor(0.62, 0.72, 0.85, 1.0)
-    love.graphics.printf("Select a level", 0, 128, 1280, "center")
+    -- Level list card
+    local panel = { x = 392, y = 188, w = 496, h = #menuEntries * 44 + 60 }
+    UI.panel(panel, UI.COLORS.border)
+    UI.title(panel, ("LEVELS · %d"):format(#menuEntries), UI.COLORS.border)
 
+    local mx, my = love.mouse.getPosition()
+    local font = love.graphics.getFont()
     for i, entry in ipairs(menuEntries) do
         local r = menuEntryRect(i)
         local selected = (i == menuIndex)
+        local hovered = mx >= r.x and mx <= r.x + r.w and my >= r.y and my <= r.y + r.h
         if selected then
-            love.graphics.setColor(0.18, 0.40, 0.56, 1.0)
+            UI.setColor(UI.COLORS.rowActive)
+        elseif hovered then
+            UI.setColor({ 0.15, 0.18, 0.26, 0.95 })
         else
-            love.graphics.setColor(0.11, 0.14, 0.19, 1.0)
+            UI.setColor(UI.COLORS.row)
         end
-        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(selected and 0.55 or 0.30, selected and 0.85 or 0.38, selected and 1.0 or 0.48, 1.0)
-        love.graphics.rectangle("line", r.x, r.y, r.w, r.h)
-
-        love.graphics.setColor(1, 1, 1, 1)
-        local label = entry.file and ("Level: " .. entry.name) or entry.name
-        love.graphics.printf(label, r.x + 16, r.y + 9, r.w - 32, "left")
+        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h, 4, 4)
         if selected then
-            love.graphics.printf(">", r.x + r.w - 30, r.y + 9, 20, "left")
+            UI.setColor(UI.COLORS.accent)
+            love.graphics.rectangle("fill", r.x, r.y + 5, 3, r.h - 10, 1, 1)
+        end
+        UI.setColor(selected and UI.COLORS.accent or UI.COLORS.dim, 0.75)
+        love.graphics.rectangle("line", r.x, r.y, r.w, r.h, 4, 4)
+
+        local label = entry.file and ("Level · " .. entry.name) or entry.name
+        UI.text(r.x + 20, r.y + 11, label, selected and UI.COLORS.text or UI.COLORS.muted)
+        local tag = entry.file and "SAVED" or "BUILT-IN"
+        local tagW = font:getWidth(tag)
+        UI.text(r.x + r.w - 18 - tagW, r.y + 11, tag, selected and UI.COLORS.key or UI.COLORS.dim)
+        if selected then
+            UI.setColor(UI.COLORS.accent)
+            love.graphics.polygon("fill",
+                r.x + 10, r.y + 13,
+                r.x + 10, r.y + 23,
+                r.x + 17, r.y + 18)
         end
     end
 
-    love.graphics.setColor(0.62, 0.72, 0.85, 0.95)
-    love.graphics.printf("[W/S or Up/Down] Select    [Enter] Play    Mouse: Click to select", 0, 680, 1280, "center")
+    -- Controls reminder and footer hints
+    UI.setColor(UI.COLORS.dim, 0.9)
+    love.graphics.printf("A/D Move · W/Up/Space Jump · J/Click Attack · C Configure", 0, 636, 1280, "center")
+    UI.divider(440, 660, 400, 0.30)
+    local hints = {
+        { "W/S", "Select" },
+        { "Enter", "Play" },
+        { "Mouse", "Click a level" },
+    }
+    local hintW = UI.hintsWidth(hints, 24)
+    UI.hints((1280 - hintW) * 0.5, 672, hints, 24)
 end
 
 function love.draw()
@@ -585,6 +743,13 @@ function love.draw()
         hazards:draw()
     end
 
+    if objective then
+        objective:drawDoghouse()
+        if foresightHeld then
+            objective:drawForesight()
+        end
+    end
+
     -- 3. Optional Prebaked NavGraph & AI Path Debug Overlay
     if showFullDebug then
         navgraph:drawDebug()
@@ -601,6 +766,10 @@ function love.draw()
     end
     if player then
         player:draw(false)
+    end
+
+    if objective then
+        objective:drawBoneAndCarrier()
     end
 
     -- 5. Projectiles & Melee Swings

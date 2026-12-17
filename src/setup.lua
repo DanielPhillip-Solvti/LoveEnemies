@@ -5,6 +5,8 @@ local Tilemap = require("src.tilemap")
 local Platforms = require("src.platforms")
 local Hazards = require("src.hazards")
 local Decor = require("src.decor")
+local Objective = require("src.objective")
+local UI = require("src.ui")
 
 local Setup = {}
 Setup.__index = Setup
@@ -32,18 +34,44 @@ Setup.STATS = {
     { key = "cooldown", label = "Atk Cooldown", step = 0.04, min = 0.05, max = 3.0, decimals = 2 },
 }
 
+-- Editable patrol area fields (enemies only). The patrol area is a tile-aligned
+-- bounding box (inclusive tile bounds); aggro is the detection radius in pixels.
+Setup.PATROL_FIELDS = {
+    { key = "tx1",   label = "Patrol Min X", step = 1,  min = 1,  max = 240, decimals = 0, store = "patrol" },
+    { key = "ty1",   label = "Patrol Min Y", step = 1,  min = 1,  max = 120, decimals = 0, store = "patrol" },
+    { key = "tx2",   label = "Patrol Max X", step = 1,  min = 1,  max = 240, decimals = 0, store = "patrol" },
+    { key = "ty2",   label = "Patrol Max Y", step = 1,  min = 1,  max = 120, decimals = 0, store = "patrol" },
+    { key = "aggro", label = "Aggro Range",  step = 20, min = 60, max = 900, decimals = 0, store = "patrol" },
+    { key = "aggroCooldown", label = "Aggro Cooldown", step = 0.5, min = 0, max = 20, decimals = 1, store = "patrol" },
+}
+
+Setup.DEFAULT_PATROL = { halfW = 4, halfH = 3, aggro = 340, aggroCooldown = 5.0 }
+
+Setup.DEFAULT_OBJECTIVE = {
+    enabled = true,
+    carrierIndex = 1,
+}
+
 -- HUD button hitboxes (screen coordinates)
 Setup.BTN_CLEAR   = { x = 884,  y = 4, w = 70,  h = 24 }
 Setup.BTN_DEFAULT = { x = 958,  y = 4, w = 92,  h = 24 }
 Setup.BTN_SAVE    = { x = 1054, y = 4, w = 92,  h = 24 }
 Setup.BTN_START   = { x = 1152, y = 4, w = 120, h = 24 }
 
-Setup.STAT_PANEL = { x = 876, y = 300, w = 392, h = 208 }
-local STAT_ROW_H = 28
+Setup.STAT_PANEL = { x = 876, y = 64, w = 392, h = 400 }
+local STAT_ROW_H = 26
+local STAT_FIRST_ROW_Y = 76
+local STAT_PATROL_ROW_Y = 216
 
 local function statRowRect(i)
     local p = Setup.STAT_PANEL
-    return { x = p.x + 10, y = p.y + 34 + (i - 1) * STAT_ROW_H, w = p.w - 20, h = STAT_ROW_H - 4 }
+    local y
+    if i <= #Setup.STATS then
+        y = p.y + STAT_FIRST_ROW_Y + (i - 1) * STAT_ROW_H
+    else
+        y = p.y + STAT_PATROL_ROW_Y + (i - #Setup.STATS - 1) * STAT_ROW_H
+    end
+    return { x = p.x + 12, y = y, w = p.w - 24, h = STAT_ROW_H - 2 }
 end
 
 local function statButtonRects(i)
@@ -58,25 +86,33 @@ local function pointInRect(px, py, r)
     return px >= r.x and px <= r.x + r.w and py >= r.y and py <= r.y + r.h
 end
 
-Setup.TOOLS = { "actors", "tiles", "platforms", "hazards", "decor" }
+Setup.TOOLS = { "actors", "tiles", "platforms", "hazards", "decor", "goal" }
 Setup.BTN_ACTORS = { x = 8, y = 34, w = 98, h = 22 }
 Setup.BTN_TILES = { x = 110, y = 34, w = 86, h = 22 }
 Setup.BTN_PLATFORMS = { x = 200, y = 34, w = 120, h = 22 }
 Setup.BTN_HAZARDS = { x = 324, y = 34, w = 104, h = 22 }
-Setup.BTN_DECOR = { x = 632, y = 34, w = 106, h = 22 }
-Setup.BTN_ADD_COLS = { x = 436, y = 34, w = 92, h = 22 }
-Setup.BTN_ADD_ROWS = { x = 532, y = 34, w = 92, h = 22 }
+Setup.BTN_DECOR = { x = 432, y = 34, w = 106, h = 22 }
+Setup.BTN_ADD_COLS = { x = 560, y = 34, w = 92, h = 22 }
+Setup.BTN_ADD_ROWS = { x = 656, y = 34, w = 92, h = 22 }
+Setup.BTN_GOAL = { x = 752, y = 34, w = 112, h = 22 }
+
+Setup.GOAL_PANEL = { x = 876, y = 64, w = 392, h = 376 }
+Setup.GOAL_BTN_TOGGLE = { x = 886, y = 116, w = 176, h = 24 }
+Setup.GOAL_BTN_CARRIER = { x = 1072, y = 116, w = 186, h = 24 }
 
 Setup.VIEW_W = 1280
 Setup.VIEW_H = 704
+Setup.WORLD_TOP = 32
+Setup.WORLD_BOTTOM = 686
+Setup.HELP_Y = 686
 Setup.GROW_STEP = 8
 Setup.PAN_SPEED = 64
 
-Setup.TILE_PANEL = { x = 876, y = 300, w = 392, h = 240 }
-Setup.PLATFORM_PANEL = { x = 876, y = 300, w = 392, h = 300 }
-Setup.PLATFORM_BTN_ADD_GLIDE = { x = 886, y = 334, w = 118, h = 22 }
-Setup.PLATFORM_BTN_ADD_SWING = { x = 1008, y = 334, w = 118, h = 22 }
-Setup.PLATFORM_BTN_DELETE = { x = 1130, y = 334, w = 128, h = 22 }
+Setup.TILE_PANEL = { x = 876, y = 64, w = 392, h = 200 }
+Setup.PLATFORM_PANEL = { x = 876, y = 64, w = 392, h = 300 }
+Setup.PLATFORM_BTN_ADD_GLIDE = { x = 886, y = 102, w = 118, h = 22 }
+Setup.PLATFORM_BTN_ADD_SWING = { x = 1008, y = 102, w = 118, h = 22 }
+Setup.PLATFORM_BTN_DELETE = { x = 1130, y = 102, w = 128, h = 22 }
 
 Setup.PLATFORM_FIELDS = {
     glide = {
@@ -92,11 +128,11 @@ Setup.PLATFORM_FIELDS = {
     },
 }
 
-Setup.HAZARD_PANEL = { x = 876, y = 300, w = 392, h = 320 }
-Setup.HAZARD_BTN_ADD_BOUNCE = { x = 886, y = 334, w = 92, h = 22 }
-Setup.HAZARD_BTN_ADD_SPIKE = { x = 982, y = 334, w = 82, h = 22 }
-Setup.HAZARD_BTN_ADD_WATER = { x = 1068, y = 334, w = 82, h = 22 }
-Setup.HAZARD_BTN_DELETE = { x = 1154, y = 334, w = 104, h = 22 }
+Setup.HAZARD_PANEL = { x = 876, y = 64, w = 392, h = 300 }
+Setup.HAZARD_BTN_ADD_BOUNCE = { x = 886, y = 102, w = 92, h = 22 }
+Setup.HAZARD_BTN_ADD_SPIKE = { x = 982, y = 102, w = 82, h = 22 }
+Setup.HAZARD_BTN_ADD_WATER = { x = 1068, y = 102, w = 82, h = 22 }
+Setup.HAZARD_BTN_DELETE = { x = 1154, y = 102, w = 104, h = 22 }
 
 Setup.HAZARD_FIELDS = {
     bounce = {
@@ -117,14 +153,14 @@ Setup.HAZARD_FIELDS = {
     },
 }
 
-Setup.DECOR_PANEL = { x = 876, y = 300, w = 392, h = 340 }
-Setup.DECOR_BTN_ADD_HILL = { x = 886,  y = 334, w = 78,  h = 22 }
-Setup.DECOR_BTN_ADD_TREE = { x = 968,  y = 334, w = 78,  h = 22 }
-Setup.DECOR_BTN_ADD_STAR = { x = 1050, y = 334, w = 78,  h = 22 }
-Setup.DECOR_BTN_DELETE   = { x = 1132, y = 334, w = 126, h = 22 }
-Setup.DECOR_BTN_LAYER_BG = { x = 886,  y = 362, w = 118, h = 22 }
-Setup.DECOR_BTN_LAYER_MG = { x = 1008, y = 362, w = 118, h = 22 }
-Setup.DECOR_BTN_LAYER_FG = { x = 1130, y = 362, w = 128, h = 22 }
+Setup.DECOR_PANEL = { x = 876, y = 64, w = 392, h = 280 }
+Setup.DECOR_BTN_ADD_HILL = { x = 886,  y = 102, w = 78,  h = 22 }
+Setup.DECOR_BTN_ADD_TREE = { x = 968,  y = 102, w = 78,  h = 22 }
+Setup.DECOR_BTN_ADD_STAR = { x = 1050, y = 102, w = 78,  h = 22 }
+Setup.DECOR_BTN_DELETE   = { x = 1132, y = 102, w = 126, h = 22 }
+Setup.DECOR_BTN_LAYER_BG = { x = 886,  y = 130, w = 118, h = 22 }
+Setup.DECOR_BTN_LAYER_MG = { x = 1008, y = 130, w = 118, h = 22 }
+Setup.DECOR_BTN_LAYER_FG = { x = 1130, y = 130, w = 128, h = 22 }
 
 local function clamp(value, lo, hi)
     if value < lo then return lo end
@@ -213,17 +249,17 @@ local function tilePaletteRect(i)
     local p = Setup.TILE_PANEL
     local col = (i - 1) % 4
     local row = math.floor((i - 1) / 4)
-    return { x = p.x + 10 + col * 95, y = p.y + 36 + row * 58, w = 88, h = 52 }
+    return { x = p.x + 10 + col * 95, y = p.y + 38 + row * 58, w = 88, h = 52 }
 end
 
 local function platformListRect(i)
     local p = Setup.PLATFORM_PANEL
-    return { x = p.x + 10, y = p.y + 64 + (i - 1) * 20, w = p.w - 20, h = 18 }
+    return { x = p.x + 10, y = p.y + 68 + (i - 1) * 20, w = p.w - 20, h = 18 }
 end
 
 local function platformFieldRect(i)
     local p = Setup.PLATFORM_PANEL
-    return { x = p.x + 10, y = p.y + 186 + (i - 1) * 24, w = p.w - 20, h = 22 }
+    return { x = p.x + 10, y = p.y + 190 + (i - 1) * 24, w = p.w - 20, h = 22 }
 end
 
 local function platformFieldButtonRects(i)
@@ -240,12 +276,12 @@ end
 
 local function hazardListRect(i)
     local p = Setup.HAZARD_PANEL
-    return { x = p.x + 10, y = p.y + 64 + (i - 1) * 20, w = p.w - 20, h = 18 }
+    return { x = p.x + 10, y = p.y + 68 + (i - 1) * 20, w = p.w - 20, h = 18 }
 end
 
 local function hazardFieldRect(i)
     local p = Setup.HAZARD_PANEL
-    return { x = p.x + 10, y = p.y + 186 + (i - 1) * 24, w = p.w - 20, h = 22 }
+    return { x = p.x + 10, y = p.y + 190 + (i - 1) * 24, w = p.w - 20, h = 22 }
 end
 
 local function hazardFieldButtonRects(i)
@@ -264,7 +300,7 @@ end
 
 local function decorListRect(i)
     local p = Setup.DECOR_PANEL
-    return { x = p.x + 10, y = p.y + 96 + (i - 1) * 18, w = p.w - 20, h = 16 }
+    return { x = p.x + 10, y = p.y + 100 + (i - 1) * 18, w = p.w - 20, h = 16 }
 end
 
 local function defaultStats(def)
@@ -275,6 +311,38 @@ local function defaultStats(def)
         moveSpeed = mv.moveSpeed,
         damage = atk.damage,
         cooldown = atk.cooldown,
+    }
+end
+
+local function normalizePatrol(p, tx, ty)
+    tx = tx or 1
+    ty = ty or 1
+    local src = (type(p) == "table") and p or {}
+    local tx1, ty1, tx2, ty2
+    if type(src.tx1) == "number" and type(src.ty1) == "number"
+       and type(src.tx2) == "number" and type(src.ty2) == "number" then
+        tx1, ty1, tx2, ty2 = src.tx1, src.ty1, src.tx2, src.ty2
+    elseif type(src.rx) == "number" or type(src.ry) == "number" then
+        -- Legacy center+radius patrol format -> bounding box around spawn.
+        local rx = numberOr(src.rx, Setup.DEFAULT_PATROL.halfW)
+        local ry = numberOr(src.ry, Setup.DEFAULT_PATROL.halfH)
+        tx1, tx2 = tx - rx, tx + rx
+        ty1, ty2 = ty - ry, ty + ry
+    else
+        tx1 = tx - Setup.DEFAULT_PATROL.halfW
+        tx2 = tx + Setup.DEFAULT_PATROL.halfW
+        ty1 = ty - Setup.DEFAULT_PATROL.halfH
+        ty2 = ty + Setup.DEFAULT_PATROL.halfH
+    end
+    tx1, tx2 = math.floor(math.min(tx1, tx2) + 0.5), math.floor(math.max(tx1, tx2) + 0.5)
+    ty1, ty2 = math.floor(math.min(ty1, ty2) + 0.5), math.floor(math.max(ty1, ty2) + 0.5)
+    return {
+        tx1 = clamp(tx1, 1, Tilemap.MAX_COLS),
+        ty1 = clamp(ty1, 1, Tilemap.MAX_ROWS),
+        tx2 = clamp(tx2, 1, Tilemap.MAX_COLS),
+        ty2 = clamp(ty2, 1, Tilemap.MAX_ROWS),
+        aggro = clamp(numberOr(src.aggro, Setup.DEFAULT_PATROL.aggro), 60, 900),
+        aggroCooldown = clamp(numberOr(src.aggroCooldown, Setup.DEFAULT_PATROL.aggroCooldown), 0, 20),
     }
 end
 
@@ -291,11 +359,14 @@ local function normalizeSpawn(sp)
             end
         end
     end
+    local tx = sp.tx or def.tx
+    local ty = sp.ty or def.ty
     return {
         archetype = sp.archetype,
-        tx = sp.tx or def.tx,
-        ty = sp.ty or def.ty,
+        tx = tx,
+        ty = ty,
         stats = stats,
+        patrol = normalizePatrol(sp.patrol, tx, ty),
     }
 end
 
@@ -310,6 +381,20 @@ local function cloneEnemyList(list)
     return out
 end
 
+local function normalizeObjective(src, playerSpawn)
+    local s = (type(src) == "table") and src or {}
+    local spawn = playerSpawn or Setup.DEFAULT_PLAYER_SPAWN
+    local dh = (type(s.doghouse) == "table") and s.doghouse or {}
+    return {
+        enabled = s.enabled ~= false,
+        carrierIndex = clamp(math.floor(numberOr(s.carrierIndex, 1) + 0.5), 1, 99),
+        doghouse = {
+            tx = clamp(math.floor(numberOr(dh.tx, spawn.tx) + 0.5), 1, Tilemap.MAX_COLS),
+            ty = clamp(math.floor(numberOr(dh.ty, spawn.ty) + 0.5), 1, Tilemap.MAX_ROWS),
+        },
+    }
+end
+
 function Setup.new()
     local self = setmetatable({}, Setup)
     self.playerSpawn = normalizeSpawn({
@@ -317,10 +402,12 @@ function Setup.new()
         ty = Setup.DEFAULT_PLAYER_SPAWN.ty,
         archetype = Setup.DEFAULT_PLAYER_SPAWN.archetype,
     })
+    self.objective = normalizeObjective(nil, self.playerSpawn)
     self.enemySpawns = cloneEnemyList(Setup.DEFAULT_ENEMY_SPAWNS)
     self.brushIndex = 1
     self.selected = nil -- nil, "player", or integer enemy index
     self.dragging = false
+    self.patrolDrag = nil
     self.statIndex = 1
     self.savePrompt = false
     self.saveName = ""
@@ -334,6 +421,7 @@ function Setup.new()
     self.platformSelected = nil
     self.platformFieldIndex = 1
     self.platformDrag = nil
+    self.goalDrag = nil
     self.hazardConfigs = Hazards.defaultConfigs()
     self.hazardSelected = nil
     self.hazardFieldIndex = 1
@@ -354,14 +442,38 @@ function Setup.new()
 end
 
 function Setup:setTool(tool)
-    if tool == "actors" or tool == "tiles" or tool == "platforms" or tool == "hazards" or tool == "decor" then
+    if tool == "actors" or tool == "tiles" or tool == "platforms" or tool == "hazards" or tool == "decor" or tool == "goal" then
         self.tool = tool
         self.dragging = false
+        self.patrolDrag = nil
         self.platformDrag = nil
         self.hazardDrag = nil
         self.decorDrag = nil
+        self.goalDrag = nil
         self.tilePainting = nil
     end
+end
+
+function Setup:setDoghouseTile(tx, ty)
+    local cols, rows = Tilemap.dimensions(self.tileLayout)
+    self.objective.doghouse.tx = clamp(math.floor(tx + 0.5), 1, cols)
+    self.objective.doghouse.ty = clamp(math.floor(ty + 0.5), 1, rows)
+end
+
+function Setup:resetDoghouseToPlayer()
+    self.objective.doghouse.tx = self.playerSpawn.tx
+    self.objective.doghouse.ty = self.playerSpawn.ty
+end
+
+function Setup:cycleCarrier(dir)
+    local n = math.max(1, #self.enemySpawns)
+    local idx = clamp(self.objective.carrierIndex or 1, 1, n) + (dir or 1)
+    if idx < 1 then
+        idx = n
+    elseif idx > n then
+        idx = 1
+    end
+    self.objective.carrierIndex = idx
 end
 
 function Setup:markLevelDirty()
@@ -891,6 +1003,71 @@ function Setup:findSpawnAtPoint(px, py, tilemap)
     return self:findSpawnAtTile(tx, ty)
 end
 
+-- World-space rectangle for a patrol bounding box.
+function Setup.getPatrolWorldRect(p, ts)
+    local x1 = (p.tx1 - 1) * ts
+    local y1 = (p.ty1 - 1) * ts
+    local x2 = p.tx2 * ts
+    local y2 = p.ty2 * ts
+    return x1, y1, x2, y2
+end
+
+-- Return which patrol box corner (tl/tr/bl/br) is under the world point.
+function Setup:patrolHandleAt(wx, wy, tilemap)
+    if self.tool ~= "actors" or type(self.selected) ~= "number" then
+        return nil
+    end
+    local sp = self.enemySpawns[self.selected]
+    if not sp then
+        return nil
+    end
+    local p = normalizePatrol(sp.patrol, sp.tx, sp.ty)
+    local x1, y1, x2, y2 = Setup.getPatrolWorldRect(p, tilemap.tileSize)
+    local corners = {
+        tl = { x1, y1 },
+        tr = { x2, y1 },
+        bl = { x1, y2 },
+        br = { x2, y2 },
+    }
+    local r = 8
+    for id, c in pairs(corners) do
+        if math.abs(wx - c[1]) <= r and math.abs(wy - c[2]) <= r then
+            return id
+        end
+    end
+    return nil
+end
+
+function Setup:updatePatrolDrag(wx, wy, tilemap)
+    local drag = self.patrolDrag
+    if not drag then
+        return
+    end
+    local sp = self:getSelectedSpawn()
+    if not sp then
+        self.patrolDrag = nil
+        return
+    end
+    local tx, ty = tilemap:worldToTile(wx, wy)
+    tx = clamp(tx, 1, tilemap.cols)
+    ty = clamp(ty, 1, tilemap.rows)
+    local p = normalizePatrol(sp.patrol, sp.tx, sp.ty)
+    if drag.corner == "tl" then
+        p.tx1 = math.min(tx, p.tx2)
+        p.ty1 = math.min(ty, p.ty2)
+    elseif drag.corner == "tr" then
+        p.tx2 = math.max(tx, p.tx1)
+        p.ty1 = math.min(ty, p.ty2)
+    elseif drag.corner == "bl" then
+        p.tx1 = math.min(tx, p.tx2)
+        p.ty2 = math.max(ty, p.ty1)
+    elseif drag.corner == "br" then
+        p.tx2 = math.max(tx, p.tx1)
+        p.ty2 = math.max(ty, p.ty1)
+    end
+    sp.patrol = normalizePatrol(p, sp.tx, sp.ty)
+end
+
 function Setup:getActiveArchetypeIndex()
     if self.selected == "player" then
         return Archetypes.get(self.playerSpawn.archetype).index
@@ -931,8 +1108,60 @@ function Setup:getSelectedSpawn()
     return nil
 end
 
+-- Fields shown in the stat panel for the current selection. Enemies also get
+-- the patrol area fields; the player does not.
+function Setup:getFields()
+    local fields = {}
+    for _, sd in ipairs(Setup.STATS) do
+        fields[#fields + 1] = sd
+    end
+    if type(self.selected) == "number" then
+        for _, sd in ipairs(Setup.PATROL_FIELDS) do
+            fields[#fields + 1] = sd
+        end
+    end
+    return fields
+end
+
+function Setup:getStatPanelRect()
+    local p = Setup.STAT_PANEL
+    local h = p.h
+    if self.selected == "player" then
+        h = 214
+    elseif self.selected == nil then
+        h = 150
+    end
+    return { x = p.x, y = p.y, w = p.w, h = h }
+end
+
+local function fieldValue(sp, sd)
+    if sd.store == "patrol" then
+        local p = sp.patrol
+        return (p and p[sd.key]) or sd.min
+    end
+    return (sp.stats and sp.stats[sd.key]) or sd.min
+end
+
+local function formatFieldValue(sd, value)
+    if sd.decimals and sd.decimals > 0 then
+        return ("%." .. sd.decimals .. "f"):format(value)
+    end
+    return tostring(math.floor(value + 0.5))
+end
+
+local function setFieldValue(sp, sd, value)
+    if sd.store == "patrol" then
+        sp.patrol = normalizePatrol(sp.patrol, sp.tx, sp.ty)
+        sp.patrol[sd.key] = value
+        sp.patrol = normalizePatrol(sp.patrol, sp.tx, sp.ty)
+    else
+        sp.stats = sp.stats or {}
+        sp.stats[sd.key] = value
+    end
+end
+
 function Setup:cycleStat(dir)
-    local n = #Setup.STATS
+    local n = #self:getFields()
     if n == 0 then
         return
     end
@@ -944,14 +1173,20 @@ function Setup:adjustStat(dir)
     if not sp then
         return
     end
-    local sd = Setup.STATS[self.statIndex]
-    local value = (sp.stats and sp.stats[sd.key]) or sd.min
+    local fields = self:getFields()
+    if self.statIndex > #fields then
+        self.statIndex = 1
+    end
+    local sd = fields[self.statIndex]
+    if not sd then
+        return
+    end
+    local value = fieldValue(sp, sd)
     value = value + sd.step * dir
     if value < sd.min then value = sd.min end
     if value > sd.max then value = sd.max end
     local mult = 10 ^ (sd.decimals or 0)
-    sp.stats = sp.stats or {}
-    sp.stats[sd.key] = math.floor(value * mult + 0.5) / mult
+    setFieldValue(sp, sd, math.floor(value * mult + 0.5) / mult)
 end
 
 function Setup:toData()
@@ -960,7 +1195,21 @@ function Setup:toData()
         for _, sd in ipairs(Setup.STATS) do
             stats[sd.key] = sp.stats and sp.stats[sd.key] or nil
         end
-        return { archetype = sp.archetype, tx = sp.tx, ty = sp.ty, stats = stats }
+        local patrol = normalizePatrol(sp.patrol, sp.tx, sp.ty)
+        return {
+            archetype = sp.archetype,
+            tx = sp.tx,
+            ty = sp.ty,
+            stats = stats,
+            patrol = {
+                tx1 = patrol.tx1,
+                ty1 = patrol.ty1,
+                tx2 = patrol.tx2,
+                ty2 = patrol.ty2,
+                aggro = patrol.aggro,
+                aggroCooldown = patrol.aggroCooldown,
+            },
+        }
     end
     local enemies = {}
     for i, sp in ipairs(self.enemySpawns) do
@@ -985,6 +1234,7 @@ function Setup:toData()
     for i, cfg in ipairs(self.decorConfigs) do
         decorConfigs[i] = copyTable(cfg)
     end
+    local objective = normalizeObjective(self.objective, self.playerSpawn)
     return {
         playerSpawn = copySpawn(self.playerSpawn),
         enemySpawns = enemies,
@@ -992,6 +1242,7 @@ function Setup:toData()
         platforms = platformConfigs,
         hazards = hazardConfigs,
         decor = decorConfigs,
+        objective = objective,
     }
 end
 
@@ -1006,6 +1257,7 @@ function Setup:fromData(data)
         archetype = Setup.DEFAULT_PLAYER_SPAWN.archetype,
     })
     self.playerSpawn = player
+    self.objective = normalizeObjective(data.objective, self.playerSpawn)
     self.enemySpawns = cloneEnemyList(data.enemySpawns)
 
     local layout = data.tileLayout or data.layout
@@ -1032,6 +1284,7 @@ function Setup:fromData(data)
 
     self.selected = nil
     self.dragging = false
+    self.patrolDrag = nil
     self.statIndex = 1
     self.platformSelected = nil
     self.platformFieldIndex = 1
@@ -1097,10 +1350,12 @@ end
 
 function Setup:resetDefaults()
     self.enemySpawns = cloneEnemyList(Setup.DEFAULT_ENEMY_SPAWNS)
+    self.objective = normalizeObjective(nil, self.playerSpawn)
     self.tileLayout = Tilemap.defaultLayout()
     self.platformConfigs = Platforms.defaultConfigs()
     self.selected = nil
     self.dragging = false
+    self.patrolDrag = nil
     self.platformSelected = nil
     self.platformFieldIndex = 1
     self.platformDrag = nil
@@ -1112,6 +1367,7 @@ function Setup:resetDefaults()
     self.decorConfigs = Decor.normalizeList(Decor.defaultConfigs(), worldW, worldH)
     self.decorSelected = nil
     self.decorDrag = nil
+    self.goalDrag = nil
     self.decorLayer = "midground"
     self.decorBrushKind = "tree"
     self.tilePainting = nil
@@ -1124,6 +1380,7 @@ function Setup:clearEnemies()
     self.enemySpawns = {}
     self.selected = nil
     self.dragging = false
+    self.patrolDrag = nil
 end
 
 function Setup:removeSelectedEnemy()
@@ -1131,6 +1388,7 @@ function Setup:removeSelectedEnemy()
         table.remove(self.enemySpawns, self.selected)
         self.selected = nil
         self.dragging = false
+        self.patrolDrag = nil
     end
 end
 
@@ -1175,9 +1433,20 @@ function Setup:keypressed(key)
     elseif key == "g" then
         self:setTool("decor")
         return nil
+    elseif key == "o" then
+        self:setTool("goal")
+        return nil
     end
 
-    if self.tool == "tiles" then
+    if self.tool == "goal" then
+        if key == "[" then
+            self:cycleCarrier(-1)
+        elseif key == "]" then
+            self:cycleCarrier(1)
+        elseif key == "e" then
+            self.objective.enabled = not self.objective.enabled
+        end
+    elseif self.tool == "tiles" then
         if key == "[" then
             self:cycleTileBrush(-1)
         elseif key == "]" then
@@ -1295,6 +1564,10 @@ function Setup:mousepressed(x, y, button, tilemap, platforms)
 
     local wx, wy = x + self.camX, y + self.camY
 
+    if (button == 1 or button == 2) and y >= Setup.WORLD_BOTTOM and y < 704 then
+        return nil
+    end
+
     if button == 1 then
         if pointInRect(x, y, Setup.BTN_ACTORS) then
             self:setTool("actors")
@@ -1327,6 +1600,9 @@ function Setup:mousepressed(x, y, button, tilemap, platforms)
         elseif pointInRect(x, y, Setup.BTN_DECOR) then
             self:setTool("decor")
             return nil
+        elseif pointInRect(x, y, Setup.BTN_GOAL) then
+            self:setTool("goal")
+            return nil
         elseif pointInRect(x, y, Setup.BTN_ADD_COLS) then
             self:extendCols(Setup.GROW_STEP)
             return nil
@@ -1334,6 +1610,25 @@ function Setup:mousepressed(x, y, button, tilemap, platforms)
             self:extendRows(Setup.GROW_STEP)
             return nil
         end
+    end
+
+    if self.tool == "goal" then
+        if button == 1 then
+            if pointInRect(x, y, Setup.GOAL_BTN_TOGGLE) then
+                self.objective.enabled = not self.objective.enabled
+            elseif pointInRect(x, y, Setup.GOAL_BTN_CARRIER) then
+                self:cycleCarrier(1)
+            elseif y >= Setup.WORLD_TOP and y < Setup.WORLD_BOTTOM then
+                local tx, ty = tilemap:worldToTile(wx, wy)
+                self:setDoghouseTile(tx, ty)
+                self.goalDrag = true
+            end
+        elseif button == 2 then
+            if y >= Setup.WORLD_TOP and y < Setup.WORLD_BOTTOM then
+                self:resetDoghouseToPlayer()
+            end
+        end
+        return nil
     end
 
     if self.tool == "tiles" then
@@ -1346,7 +1641,7 @@ function Setup:mousepressed(x, y, button, tilemap, platforms)
             end
             return nil
         end
-        if (button == 1 or button == 2) and y >= 32 and y < 704 then
+        if (button == 1 or button == 2) and y >= Setup.WORLD_TOP and y < Setup.WORLD_BOTTOM then
             local tx, ty = tilemap:worldToTile(wx, wy)
             local tid = (button == 2) and 0 or self:currentTileId()
             self:setTile(tx, ty, tid)
@@ -1548,7 +1843,7 @@ function Setup:mousepressed(x, y, button, tilemap, platforms)
                     startY = wy,
                     orig = { x = d.x, y = d.y },
                 }
-            elseif y >= 32 and y < 704 then
+            elseif y >= Setup.WORLD_TOP and y < Setup.WORLD_BOTTOM then
                 local worldW, worldH = self:getWorldSize()
                 local cfg = {
                     kind = self.decorBrushKind,
@@ -1583,8 +1878,8 @@ function Setup:mousepressed(x, y, button, tilemap, platforms)
     end
 
     if button == 1 then
-        if self:getSelectedSpawn() and pointInRect(x, y, Setup.STAT_PANEL) then
-            for i = 1, #Setup.STATS do
+        if self:getSelectedSpawn() and pointInRect(x, y, self:getStatPanelRect()) then
+            for i = 1, #self:getFields() do
                 local minus, plus = statButtonRects(i)
                 if pointInRect(x, y, minus) then
                     self.statIndex = i
@@ -1609,10 +1904,20 @@ function Setup:mousepressed(x, y, button, tilemap, platforms)
             return nil
         end
 
+        if self.tool == "actors" and y >= Setup.WORLD_TOP and y < Setup.WORLD_BOTTOM then
+            local corner = self:patrolHandleAt(wx, wy, tilemap)
+            if corner then
+                self.patrolDrag = { corner = corner }
+                self.dragging = false
+                return nil
+            end
+        end
+
         local hit = self:findSpawnAtPoint(wx, wy, tilemap)
         if hit then
             self.selected = hit
             self.dragging = true
+            self.patrolDrag = nil
             if type(hit) == "number" then
                 self.brushIndex = Archetypes.get(self.enemySpawns[hit].archetype).index
             end
@@ -1625,14 +1930,18 @@ function Setup:mousepressed(x, y, button, tilemap, platforms)
                     tx = tx,
                     ty = ty,
                     stats = defaultStats(def),
+                    patrol = normalizePatrol(nil, tx, ty),
                 }
                 self.selected = #self.enemySpawns
                 self.dragging = true
+                self.patrolDrag = nil
             else
                 self.selected = nil
+                self.patrolDrag = nil
             end
         end
     elseif button == 2 then
+        self.patrolDrag = nil
         local hit = self:findSpawnAtPoint(wx, wy, tilemap)
         if type(hit) == "number" then
             table.remove(self.enemySpawns, hit)
@@ -1659,7 +1968,7 @@ function Setup:mousemoved(x, y, tilemap, platforms)
     local wx, wy = x + self.camX, y + self.camY
 
     if self.tool == "tiles" then
-        if self.tilePainting and y >= 32 and y < 704 then
+        if self.tilePainting and y >= Setup.WORLD_TOP and y < Setup.WORLD_BOTTOM then
             local tx, ty = tilemap:worldToTile(wx, wy)
             local tid = (self.tilePainting == "erase") and 0 or self:currentTileId()
             self:setTile(tx, ty, tid)
@@ -1680,9 +1989,22 @@ function Setup:mousemoved(x, y, tilemap, platforms)
             self:updateDecorDrag(wx, wy)
         end
         return
+    elseif self.tool == "goal" then
+        if self.goalDrag and y >= Setup.WORLD_TOP and y < Setup.WORLD_BOTTOM then
+            local tx, ty = tilemap:worldToTile(wx, wy)
+            self:setDoghouseTile(tx, ty)
+        end
+        return
     end
 
-    if not self.dragging or not self.selected or y >= 704 or y < 32 then
+    if self.patrolDrag then
+        if y >= Setup.WORLD_TOP and y < Setup.WORLD_BOTTOM then
+            self:updatePatrolDrag(wx, wy, tilemap)
+        end
+        return
+    end
+
+    if not self.dragging or not self.selected or y >= Setup.WORLD_BOTTOM or y < Setup.WORLD_TOP then
         return
     end
     local tx, ty = tilemap:worldToTile(wx, wy)
@@ -1704,27 +2026,47 @@ function Setup:mousemoved(x, y, tilemap, platforms)
     end
 
     if self.selected == "player" then
+        local oldTx, oldTy = self.playerSpawn.tx, self.playerSpawn.ty
         self.playerSpawn.tx = tx
         self.playerSpawn.ty = ty
+        if self.objective and self.objective.doghouse
+           and self.objective.doghouse.tx == oldTx and self.objective.doghouse.ty == oldTy then
+            self.objective.doghouse.tx = tx
+            self.objective.doghouse.ty = ty
+        end
     elseif type(self.selected) == "number" and self.enemySpawns[self.selected] then
-        self.enemySpawns[self.selected].tx = tx
-        self.enemySpawns[self.selected].ty = ty
+        local sp = self.enemySpawns[self.selected]
+        local dtx = tx - sp.tx
+        local dty = ty - sp.ty
+        sp.tx = tx
+        sp.ty = ty
+        if sp.patrol and (dtx ~= 0 or dty ~= 0) then
+            local p = normalizePatrol(sp.patrol, tx, ty)
+            p.tx1 = p.tx1 + dtx
+            p.tx2 = p.tx2 + dtx
+            p.ty1 = p.ty1 + dty
+            p.ty2 = p.ty2 + dty
+            sp.patrol = normalizePatrol(p, tx, ty)
+        end
     end
 end
 
 function Setup:mousereleased(button)
     if button == 1 then
         self.dragging = false
+        self.patrolDrag = nil
         self.tilePainting = nil
         self.platformDrag = nil
         self.hazardDrag = nil
         self.decorDrag = nil
+        self.goalDrag = nil
     elseif button == 3 then
         self.panDrag = nil
     end
 end
 
-local function drawSpawnMarker(def, x, y, isPlayer, isSelected, labelText)
+local function drawSpawnMarker(def, x, y, isPlayer, isSelected, labelText, alpha)
+    alpha = alpha or 1
     local mv = Archetypes.MOVEMENT[def.movement]
     local atk = Archetypes.ATTACK[def.attack]
     local size = def.size
@@ -1737,19 +2079,19 @@ local function drawSpawnMarker(def, x, y, isPlayer, isSelected, labelText)
     end
 
     if mv.shape == "circle" then
-        love.graphics.setColor(r, g, b, 0.92)
+        love.graphics.setColor(r, g, b, 0.92 * alpha)
         love.graphics.circle("fill", x, y, half)
-        love.graphics.setColor(1, 1, 1, 0.9)
+        love.graphics.setColor(1, 1, 1, 0.9 * alpha)
         love.graphics.circle("line", x, y, half)
-        love.graphics.setColor(0.08, 0.10, 0.14, 0.75)
+        love.graphics.setColor(0.08, 0.10, 0.14, 0.75 * alpha)
         love.graphics.circle("line", x, y, half * 0.55)
     else
         local x0, y0 = x - half, y - half
-        love.graphics.setColor(r, g, b, 0.92)
-        love.graphics.rectangle("fill", x0, y0, size, size)
-        love.graphics.setColor(1, 1, 1, 0.9)
-        love.graphics.rectangle("line", x0, y0, size, size)
-        love.graphics.setColor(0.08, 0.10, 0.14, 0.78)
+        love.graphics.setColor(r, g, b, 0.92 * alpha)
+        love.graphics.rectangle("fill", x0, y0, size, size, 2, 2)
+        love.graphics.setColor(1, 1, 1, 0.9 * alpha)
+        love.graphics.rectangle("line", x0, y0, size, size, 2, 2)
+        love.graphics.setColor(0.08, 0.10, 0.14, 0.78 * alpha)
         if mv.id == "jump" then
             love.graphics.rectangle("line", x0 + 5, y0 + 5, size - 10, size - 10)
         elseif mv.id == "walk_jump" then
@@ -1757,118 +2099,123 @@ local function drawSpawnMarker(def, x, y, isPlayer, isSelected, labelText)
         end
     end
 
-    -- Attack primitive dot/square
+    -- Attack indicator
     if atk.id == "ranged" then
-        love.graphics.setColor(1.0, 0.95, 0.45, 1.0)
+        love.graphics.setColor(1.0, 0.95, 0.45, alpha)
         love.graphics.circle("fill", x + half + 4, y, 3.5)
     else
-        love.graphics.setColor(1.0, 0.42, 0.35, 1.0)
+        love.graphics.setColor(1.0, 0.42, 0.35, alpha)
         love.graphics.rectangle("fill", x + half + 1, y - 3, 6, 6)
     end
 
-    -- Selection ring/box
+    -- Selection highlight
     if isSelected then
         love.graphics.setColor(1.0, 0.95, 0.35, 1.0)
-        love.graphics.rectangle("line", x - half - 5, y - half - 5, size + 10, size + 10)
+        love.graphics.setLineWidth(2)
+        love.graphics.rectangle("line", x - half - 6, y - half - 6, size + 12, size + 12, 3, 3)
+        love.graphics.setLineWidth(1)
     end
 
-    love.graphics.setColor(1, 1, 1, 0.95)
-    love.graphics.printf(labelText, x - 48, y - half - 17, 96, "center")
+    love.graphics.setColor(1, 1, 1, 0.95 * alpha)
+    love.graphics.printf(labelText, x - 60, y - half - 18, 120, "center")
 end
 
 local function drawTilePalette(setup)
     local p = Setup.TILE_PANEL
-    love.graphics.setColor(0.06, 0.08, 0.12, 0.93)
-    love.graphics.rectangle("fill", p.x, p.y, p.w, p.h)
-    love.graphics.setColor(0.42, 0.62, 0.85, 0.9)
-    love.graphics.rectangle("line", p.x, p.y, p.w, p.h)
-    love.graphics.setColor(0.92, 0.96, 1.0, 1.0)
-    love.graphics.print("TILE PALETTE", p.x + 12, p.y + 9)
+    local accent = { 0.35, 0.82, 0.72, 1.0 }
+    UI.panel(p, accent)
+    local current = Tilemap.TILES[setup:currentTileId()]
+    UI.title(p, ("TILE PALETTE · %s"):format(current and current.name or ""), accent)
 
+    local mx, my = love.mouse.getPosition()
     for i, tid in ipairs(Tilemap.TILE_ORDER) do
         local r = tilePaletteRect(i)
         local def = Tilemap.TILES[tid]
         local active = (i == setup.tileIndex)
+        local hovered = mx >= r.x and mx <= r.x + r.w and my >= r.y and my <= r.y + r.h
         if active then
-            love.graphics.setColor(0.20, 0.40, 0.56, 1.0)
+            UI.setColor(UI.COLORS.rowActive)
+        elseif hovered then
+            UI.setColor({ 0.15, 0.20, 0.27, 1.0 })
         else
-            love.graphics.setColor(0.10, 0.13, 0.18, 1.0)
+            UI.setColor({ 0.10, 0.13, 0.18, 1.0 })
         end
-        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(active and 0.55 or 0.30, active and 0.85 or 0.38, active and 1.0 or 0.48, 1.0)
-        love.graphics.rectangle("line", r.x, r.y, r.w, r.h)
+        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h, 4, 4)
+        if active then
+            UI.setColor(accent)
+        elseif hovered then
+            UI.setColor(UI.COLORS.key, 0.85)
+        else
+            UI.setColor({ 0.28, 0.36, 0.48, 1.0 })
+        end
+        love.graphics.rectangle("line", r.x, r.y, r.w, r.h, 4, 4)
+        if active then
+            UI.setColor(accent)
+            love.graphics.rectangle("fill", r.x, r.y + 4, 2, r.h - 8, 1, 1)
+        end
 
         if tid == 0 then
             love.graphics.setColor(0.08, 0.09, 0.12, 1.0)
-            love.graphics.rectangle("fill", r.x + r.w - 24, r.y + 6, 18, 18)
+            love.graphics.rectangle("fill", r.x + r.w - 24, r.y + 5, 18, 18, 3, 3)
             love.graphics.setColor(0.35, 0.40, 0.50, 1.0)
-            love.graphics.rectangle("line", r.x + r.w - 24, r.y + 6, 18, 18)
+            love.graphics.rectangle("line", r.x + r.w - 24, r.y + 5, 18, 18, 3, 3)
         else
             local c = def.color
             love.graphics.setColor(c[1], c[2], c[3], 1.0)
-            love.graphics.rectangle("fill", r.x + r.w - 24, r.y + 6, 18, 18)
+            love.graphics.rectangle("fill", r.x + r.w - 24, r.y + 5, 18, 18, 3, 3)
             local bc = def.border
             love.graphics.setColor(bc[1], bc[2], bc[3], 1.0)
-            love.graphics.rectangle("line", r.x + r.w - 24, r.y + 6, 18, 18)
+            love.graphics.rectangle("line", r.x + r.w - 24, r.y + 5, 18, 18, 3, 3)
         end
 
-        love.graphics.setColor(1, 1, 1, 0.95)
-        love.graphics.print(def.name, r.x + 4, r.y + 5)
-        love.graphics.setColor(0.70, 0.80, 0.92, 0.9)
-        love.graphics.print("[" .. (Tilemap.TILE_TO_CHAR[tid] or "?") .. "]", r.x + 4, r.y + 26)
+        UI.text(r.x + 6, r.y + 6, def.name, active and UI.COLORS.text or UI.COLORS.muted)
+        UI.text(r.x + 6, r.y + 26, "[" .. (Tilemap.TILE_TO_CHAR[tid] or "?") .. "]", active and accent or UI.COLORS.dim)
     end
 
-    love.graphics.setColor(0.62, 0.72, 0.85, 0.95)
-    love.graphics.print("[ ] Cycle tile    L-Paint    R-Erase", p.x + 12, p.y + p.h - 20)
+    UI.text(p.x + 14, p.y + 160, "Pick a tile, then paint it on the map.", UI.COLORS.dim)
 end
 
 local function drawPlatformPanel(setup, platforms)
     local p = Setup.PLATFORM_PANEL
-    love.graphics.setColor(0.06, 0.08, 0.12, 0.93)
-    love.graphics.rectangle("fill", p.x, p.y, p.w, p.h)
-    love.graphics.setColor(0.62, 0.52, 0.90, 0.9)
-    love.graphics.rectangle("line", p.x, p.y, p.w, p.h)
-    love.graphics.setColor(0.92, 0.96, 1.0, 1.0)
-    love.graphics.print(("PLATFORMS (%d)"):format(#setup.platformConfigs), p.x + 12, p.y + 9)
+    local accent = { 0.66, 0.56, 0.95, 1.0 }
+    UI.panel(p, accent)
+    UI.title(p, ("PLATFORMS · %d"):format(#setup.platformConfigs), accent)
 
-    local addButtons = {
-        { rect = Setup.PLATFORM_BTN_ADD_GLIDE, label = "+ Glide", color = { 0.20, 0.38, 0.24 } },
-        { rect = Setup.PLATFORM_BTN_ADD_SWING, label = "+ Swing", color = { 0.30, 0.24, 0.42 } },
-        { rect = Setup.PLATFORM_BTN_DELETE, label = "Delete", color = { 0.40, 0.18, 0.20 } },
-    }
-    for _, b in ipairs(addButtons) do
-        local r = b.rect
-        love.graphics.setColor(b.color[1], b.color[2], b.color[3], 1.0)
-        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(0.70, 0.82, 0.95, 1.0)
-        love.graphics.rectangle("line", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(1, 1, 1, 1)
-        love.graphics.printf(b.label, r.x, r.y + 4, r.w, "center")
-    end
+    UI.button(Setup.PLATFORM_BTN_ADD_GLIDE, "+ Glide", { style = "primary" })
+    UI.button(Setup.PLATFORM_BTN_ADD_SWING, "+ Swing", { style = "primary" })
+    UI.button(Setup.PLATFORM_BTN_DELETE, "Delete", { style = "danger" })
 
     local shown = math.min(#setup.platformConfigs, 5)
     if shown == 0 then
-        love.graphics.setColor(0.75, 0.82, 0.92, 0.8)
-        love.graphics.print("No platforms. Add a Glide or Swing.", p.x + 12, p.y + 70)
+        UI.empty(p.x + 12, p.y + 76, p.w - 24, "No platforms yet.\nAdd a Glide or Swing above.")
     end
+    local mx, my = love.mouse.getPosition()
     for i = 1, shown do
         local r = platformListRect(i)
         local cfg = setup.platformConfigs[i]
         local active = (i == setup.platformSelected)
+        local hovered = not active and mx >= r.x and mx <= r.x + r.w and my >= r.y and my <= r.y + r.h
         if active then
-            love.graphics.setColor(0.24, 0.30, 0.46, 1.0)
+            UI.setColor(UI.COLORS.rowActive)
+        elseif hovered then
+            UI.setColor({ 0.15, 0.18, 0.26, 0.95 })
         else
-            love.graphics.setColor(0.10, 0.13, 0.18, 1.0)
+            UI.setColor(UI.COLORS.row)
         end
-        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(active and 0.65 or 0.35, active and 0.80 or 0.42, active and 1.0 or 0.52, 1.0)
-        love.graphics.rectangle("line", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(1, 1, 1, 1)
-        love.graphics.print(("#%d  %s"):format(i, cfg.kind == "swing" and "Swing" or "Glide"), r.x + 8, r.y)
+        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h, 3, 3)
+        if active then
+            UI.setColor(accent)
+            love.graphics.rectangle("fill", r.x, r.y + 3, 2, r.h - 6, 1, 1)
+        end
+        UI.setColor(active and accent or UI.COLORS.dim, 0.7)
+        love.graphics.rectangle("line", r.x, r.y, r.w, r.h, 3, 3)
+        local idxLabel = ("#%d"):format(i)
+        UI.text(r.x + 8, r.y + 2, idxLabel, active and accent or UI.COLORS.dim)
+        local kw = love.graphics.getFont():getWidth(idxLabel)
+        UI.text(r.x + 8 + kw + 10, r.y + 2, cfg.kind == "swing" and "Swing" or "Glide", active and UI.COLORS.text or UI.COLORS.muted)
     end
     if #setup.platformConfigs > shown then
-        love.graphics.setColor(0.70, 0.78, 0.90, 0.8)
-        love.graphics.print(("(+%d more; select on map)"):format(#setup.platformConfigs - shown), p.x + 12, p.y + 64 + shown * 20)
+        UI.text(p.x + 14, p.y + 68 + shown * 20, ("+%d more — click one on the map"):format(#setup.platformConfigs - shown), UI.COLORS.dim)
     end
 
     local cfg = setup:getSelectedPlatform()
@@ -1877,35 +2224,13 @@ local function drawPlatformPanel(setup, platforms)
         for i, fd in ipairs(fields) do
             local r = platformFieldRect(i)
             local active = (i == setup.platformFieldIndex)
-            if active then
-                love.graphics.setColor(0.18, 0.30, 0.44, 0.9)
-                love.graphics.rectangle("fill", r.x, r.y - 1, r.w, r.h + 2)
-            end
-            love.graphics.setColor(1, 1, 1, 1)
-            love.graphics.print(fd.label, r.x + 6, r.y + 4)
-            local value = cfg[fd.key] or fd.min
-            local valueStr = (fd.decimals and fd.decimals > 0)
-                and (("%." .. fd.decimals .. "f"):format(value))
-                or tostring(math.floor(value + 0.5))
-            love.graphics.printf(valueStr, r.x + r.w - 160, r.y + 4, 50, "right")
             local minus, plus = platformFieldButtonRects(i)
-            for _, b in ipairs({ minus, plus }) do
-                love.graphics.setColor(0.22, 0.28, 0.38, 1.0)
-                love.graphics.rectangle("fill", b.x, b.y, b.w, b.h)
-                love.graphics.setColor(0.55, 0.72, 0.95, 1.0)
-                love.graphics.rectangle("line", b.x, b.y, b.w, b.h)
-            end
-            love.graphics.setColor(1, 1, 1, 1)
-            love.graphics.printf("-", minus.x, minus.y + 3, minus.w, "center")
-            love.graphics.printf("+", plus.x, plus.y + 3, plus.w, "center")
+            local value = cfg[fd.key] or fd.min
+            UI.fieldRow(r, fd.label, formatFieldValue(fd, value), active, minus, plus)
         end
     else
-        love.graphics.setColor(0.70, 0.78, 0.90, 0.8)
-        love.graphics.print("Select a platform to edit its values.", p.x + 12, p.y + 190)
+        UI.empty(p.x + 12, p.y + 190, p.w - 24, "Select a platform to edit its values.\nUse + Glide or + Swing to add one.")
     end
-
-    love.graphics.setColor(0.62, 0.72, 0.85, 0.95)
-    love.graphics.print("[ ] Select   +/- Field   Del Remove", p.x + 12, p.y + p.h - 20)
 end
 
 function Setup:drawWorld(tilemap, showFullDebug, platforms)
@@ -1960,7 +2285,7 @@ function Setup:drawWorld(tilemap, showFullDebug, platforms)
 
     local mx, my = love.mouse.getPosition()
     local wx, wy = mx + self.camX, my + self.camY
-    if self.tool == "actors" and my >= 32 and my < 704 then
+    if self.tool == "actors" and my >= Setup.WORLD_TOP and my < Setup.WORLD_BOTTOM then
         -- Hover preview ghost on empty open/step tile
         local tx, ty = tilemap:worldToTile(wx, wy)
         local def = Archetypes.get(self.brushIndex)
@@ -1978,17 +2303,50 @@ function Setup:drawWorld(tilemap, showFullDebug, platforms)
                 love.graphics.rectangle("line", (tx - 1) * ts, (ty - 1) * ts, ts, ts)
             end
         end
-    elseif self.tool == "tiles" and my >= 32 and my < 704 then
+    elseif self.tool == "tiles" and my >= Setup.WORLD_TOP and my < Setup.WORLD_BOTTOM then
         local tx, ty = tilemap:worldToTile(wx, wy)
         love.graphics.setColor(0.95, 0.85, 0.35, 0.85)
         love.graphics.rectangle("line", (tx - 1) * ts, (ty - 1) * ts, ts, ts)
     end
 
+    -- Objective marker: doghouse return zone
+    if self.objective and self.objective.doghouse then
+        local dh = self.objective.doghouse
+        local cx, cy = tilemap:tileToWorldCenter(dh.tx, dh.ty)
+        local hw, hh = Objective.DOGHOUSE_HALF_W, Objective.DOGHOUSE_HALF_H
+        local active = (self.tool == "goal")
+        love.graphics.setColor(0.35, 0.95, 0.55, active and 0.14 or 0.06)
+        love.graphics.rectangle("fill", cx - hw, cy - hh, hw * 2, hh * 2, 8, 8)
+        love.graphics.setColor(0.35, 0.95, 0.55, active and 0.95 or 0.45)
+        love.graphics.setLineWidth(active and 2 or 1)
+        love.graphics.rectangle("line", cx - hw, cy - hh, hw * 2, hh * 2, 8, 8)
+        love.graphics.setLineWidth(1)
+        local hx = cx
+        local hy = cy + hh - 22
+        love.graphics.rectangle("line", hx - 14, hy - 12, 28, 20, 2, 2)
+        love.graphics.polygon("line", hx - 18, hy - 12, hx, hy - 26, hx + 18, hy - 12)
+        love.graphics.circle("fill", hx, hy + 2, 5)
+        if active then
+            love.graphics.setFont(UI.font(10))
+            love.graphics.setColor(0.72, 1.0, 0.88, 0.95)
+            love.graphics.print("DOGHOUSE", cx - 26, cy - hh - 14)
+        end
+    end
+
+    local focusEnemy = (type(self.selected) == "number") and self.selected or nil
+
     -- Draw Player Spawn Marker
     do
         local pDef = Archetypes.get(self.playerSpawn.archetype)
         local px, py = Setup.getWorldPos(pDef.id, self.playerSpawn.tx, self.playerSpawn.ty, tilemap)
-        drawSpawnMarker(pDef, px, py, true, self.selected == "player", "PLAYER")
+        local alpha = focusEnemy and 0.45 or 1
+        drawSpawnMarker(pDef, px, py, true, self.selected == "player", "PLAYER", alpha)
+    end
+
+    -- Highlight a hovered patrol corner handle
+    local hoverCorner
+    if self.tool == "actors" and my >= Setup.WORLD_TOP and my < Setup.WORLD_BOTTOM then
+        hoverCorner = self:patrolHandleAt(wx, wy, tilemap)
     end
 
     -- Draw Enemy Spawn Markers
@@ -1996,7 +2354,75 @@ function Setup:drawWorld(tilemap, showFullDebug, platforms)
         local def = Archetypes.get(sp.archetype)
         local ex, ey = Setup.getWorldPos(def.id, sp.tx, sp.ty, tilemap)
         local tag = ("#%d [%s]"):format(i, def.key)
-        drawSpawnMarker(def, ex, ey, false, self.selected == i, tag)
+        local alpha = (focusEnemy and i ~= focusEnemy) and 0.45 or 1
+        drawSpawnMarker(def, ex, ey, false, self.selected == i, tag, alpha)
+        if self.selected == i then
+            local p = normalizePatrol(sp.patrol, sp.tx, sp.ty)
+            local x1, y1, x2, y2 = Setup.getPatrolWorldRect(p, ts)
+
+            -- Aggro radius
+            love.graphics.setColor(1.0, 0.62, 0.22, 0.45)
+            love.graphics.setLineWidth(1)
+            love.graphics.circle("line", ex, ey, p.aggro)
+
+            -- Patrol box
+            love.graphics.setColor(0.30, 0.95, 0.75, 0.95)
+            love.graphics.setLineWidth(2)
+            love.graphics.rectangle("line", x1, y1, x2 - x1, y2 - y1)
+            love.graphics.setLineWidth(1)
+
+            -- Box label
+            local tagW = 52
+            love.graphics.setColor(0.05, 0.10, 0.10, 0.88)
+            love.graphics.rectangle("fill", x1, y1 - 18, tagW, 15, 3, 3)
+            love.graphics.setColor(0.30, 0.95, 0.75, 0.95)
+            love.graphics.rectangle("line", x1, y1 - 18, tagW, 15, 3, 3)
+            love.graphics.setColor(0.72, 1.0, 0.88, 1.0)
+            love.graphics.print("PATROL", x1 + 5, y1 - 18)
+
+            -- Corner handles
+            local corners = {
+                { id = "tl", x = x1, y = y1 },
+                { id = "tr", x = x2, y = y1 },
+                { id = "bl", x = x1, y = y2 },
+                { id = "br", x = x2, y = y2 },
+            }
+            for _, c in ipairs(corners) do
+                local hovered = (hoverCorner == c.id)
+                local hs = hovered and 14 or 10
+                if hovered then
+                    love.graphics.setColor(1.0, 0.95, 0.45, 1.0)
+                else
+                    love.graphics.setColor(0.30, 0.95, 0.75, 1.0)
+                end
+                love.graphics.rectangle("fill", c.x - hs * 0.5, c.y - hs * 0.5, hs, hs, 2, 2)
+                love.graphics.setColor(0.05, 0.08, 0.10, 1.0)
+                love.graphics.rectangle("line", c.x - hs * 0.5, c.y - hs * 0.5, hs, hs, 2, 2)
+            end
+        end
+    end
+
+    -- Bone carrier marker in the editor
+    if self.objective and self.objective.enabled and #self.enemySpawns > 0 then
+        local carrierIdx = clamp(self.objective.carrierIndex or 1, 1, #self.enemySpawns)
+        local sp = self.enemySpawns[carrierIdx]
+        if sp then
+            local def = Archetypes.get(sp.archetype)
+            local cx, cy = Setup.getWorldPos(def.id, sp.tx, sp.ty, tilemap)
+            local t = love.timer and love.timer.getTime and love.timer.getTime() or 0
+            local bob = math.sin(t * 4) * 2
+            love.graphics.setColor(1.0, 0.95, 0.78, 0.95)
+            love.graphics.circle("fill", cx, cy - def.size * 0.5 - 20 + bob, 5)
+            love.graphics.setColor(1.0, 0.62, 0.9, 0.9)
+            love.graphics.setLineWidth(2)
+            love.graphics.circle("line", cx, cy, def.size * 0.5 + 7 + bob * 0.5)
+            love.graphics.setLineWidth(1)
+            if self.tool == "goal" then
+                love.graphics.setFont(UI.font(10))
+                love.graphics.setColor(1.0, 0.72, 0.95, 0.95)
+                love.graphics.print("CARRIER", cx - 24, cy - def.size * 0.5 - 38 + bob)
+            end
+        end
     end
 
     -- Platform editing handles
@@ -2038,125 +2464,180 @@ end
 
 local function drawDecorPanel(setup)
     local p = Setup.DECOR_PANEL
-    love.graphics.setColor(0.06, 0.08, 0.12, 0.93)
-    love.graphics.rectangle("fill", p.x, p.y, p.w, p.h)
-    love.graphics.setColor(0.62, 0.82, 0.58, 0.9)
-    love.graphics.rectangle("line", p.x, p.y, p.w, p.h)
-    love.graphics.setColor(0.92, 0.96, 1.0, 1.0)
-    love.graphics.print(("DECORATIONS (%d)"):format(#setup.decorConfigs), p.x + 12, p.y + 9)
+    local accent = { 0.55, 0.85, 0.60, 1.0 }
+    UI.panel(p, accent)
+    UI.title(p, ("DECORATIONS · %d"):format(#setup.decorConfigs), accent)
 
-    local addButtons = {
-        { rect = Setup.DECOR_BTN_ADD_HILL, label = "+ Hill", kind = "hill" },
-        { rect = Setup.DECOR_BTN_ADD_TREE, label = "+ Tree", kind = "tree" },
-        { rect = Setup.DECOR_BTN_ADD_STAR, label = "+ Star", kind = "star" },
-    }
-    for _, b in ipairs(addButtons) do
-        local r = b.rect
-        local active = (setup.decorBrushKind == b.kind)
-        love.graphics.setColor(active and 0.22 or 0.14, active and 0.38 or 0.24, active and 0.26 or 0.20, 1.0)
-        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(active and 0.62 or 0.38, active and 0.90 or 0.60, active and 0.60 or 0.42, 1.0)
-        love.graphics.rectangle("line", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(1, 1, 1, 1)
-        love.graphics.printf(b.label, r.x, r.y + 4, r.w, "center")
-    end
+    UI.button(Setup.DECOR_BTN_ADD_HILL, "+ Hill", { active = setup.decorBrushKind == "hill", activeFill = { 0.18, 0.34, 0.22, 1.0 }, activeBorder = accent })
+    UI.button(Setup.DECOR_BTN_ADD_TREE, "+ Tree", { active = setup.decorBrushKind == "tree", activeFill = { 0.18, 0.34, 0.22, 1.0 }, activeBorder = accent })
+    UI.button(Setup.DECOR_BTN_ADD_STAR, "+ Star", { active = setup.decorBrushKind == "star", activeFill = { 0.18, 0.34, 0.22, 1.0 }, activeBorder = accent })
+    UI.button(Setup.DECOR_BTN_DELETE, "Delete", { style = "danger" })
 
-    local delR = Setup.DECOR_BTN_DELETE
-    love.graphics.setColor(0.40, 0.18, 0.20, 1.0)
-    love.graphics.rectangle("fill", delR.x, delR.y, delR.w, delR.h)
-    love.graphics.setColor(0.90, 0.45, 0.45, 1.0)
-    love.graphics.rectangle("line", delR.x, delR.y, delR.w, delR.h)
-    love.graphics.setColor(1, 1, 1, 1)
-    love.graphics.printf("Delete", delR.x, delR.y + 4, delR.w, "center")
-
-    local layerButtons = {
-        { rect = Setup.DECOR_BTN_LAYER_BG, layer = "background", label = "Background" },
-        { rect = Setup.DECOR_BTN_LAYER_MG, layer = "midground", label = "Midground" },
-        { rect = Setup.DECOR_BTN_LAYER_FG, layer = "foreground", label = "Foreground" },
-    }
-    for _, b in ipairs(layerButtons) do
-        local r = b.rect
-        local active = (setup.decorLayer == b.layer)
-        love.graphics.setColor(active and 0.22 or 0.10, active and 0.34 or 0.13, active and 0.48 or 0.18, 1.0)
-        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(active and 0.60 or 0.34, active and 0.85 or 0.44, active and 1.0 or 0.56, 1.0)
-        love.graphics.rectangle("line", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(1, 1, 1, 1)
-        love.graphics.printf(b.label, r.x, r.y + 4, r.w, "center")
-    end
+    local layerFill = { 0.16, 0.28, 0.42, 1.0 }
+    UI.button(Setup.DECOR_BTN_LAYER_BG, "Background", { active = setup.decorLayer == "background", activeFill = layerFill, activeBorder = UI.COLORS.accent })
+    UI.button(Setup.DECOR_BTN_LAYER_MG, "Midground", { active = setup.decorLayer == "midground", activeFill = layerFill, activeBorder = UI.COLORS.accent })
+    UI.button(Setup.DECOR_BTN_LAYER_FG, "Foreground", { active = setup.decorLayer == "foreground", activeFill = layerFill, activeBorder = UI.COLORS.accent })
 
     local shown = math.min(#setup.decorConfigs, 8)
     if shown == 0 then
-        love.graphics.setColor(0.70, 0.78, 0.90, 0.8)
-        love.graphics.print("No decorations. Add a Hill, Tree or Star.", p.x + 12, p.y + 96)
+        UI.empty(p.x + 12, p.y + 110, p.w - 24, "No decorations yet.\nPick a kind and layer, then click the map.")
     end
+    local mx, my = love.mouse.getPosition()
     for i = 1, shown do
         local r = decorListRect(i)
         local d = setup.decorConfigs[i]
         local active = (i == setup.decorSelected)
-        love.graphics.setColor(active and 0.22 or 0.10, active and 0.34 or 0.13, active and 0.26 or 0.18, 0.95)
-        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(active and 0.62 or 0.35, active and 0.88 or 0.48, active and 0.66 or 0.56, 0.95)
-        love.graphics.rectangle("line", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(1, 1, 1, 1)
-        local label = ("#%d %s [%s]"):format(i, Decor.KIND_LABELS[d.kind], Decor.LAYER_LABELS[d.layer])
-        love.graphics.print(label, r.x + 6, r.y + 2)
-        local xR = { x = r.x + r.w - 26, y = r.y, w = 22, h = r.h }
-        love.graphics.setColor(0.55, 0.20, 0.20, 1.0)
-        love.graphics.rectangle("fill", xR.x, xR.y, xR.w, xR.h)
-        love.graphics.setColor(1.0, 0.85, 0.85, 1.0)
-        love.graphics.printf("X", xR.x, xR.y + 1, xR.w, "center")
+        local hovered = not active and mx >= r.x and mx <= r.x + r.w and my >= r.y and my <= r.y + r.h
+        if active then
+            UI.setColor(UI.COLORS.rowActive)
+        elseif hovered then
+            UI.setColor({ 0.15, 0.18, 0.26, 0.95 })
+        else
+            UI.setColor(UI.COLORS.row)
+        end
+        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h, 3, 3)
+        if active then
+            UI.setColor(accent)
+            love.graphics.rectangle("fill", r.x, r.y + 2, 2, r.h - 4, 1, 1)
+        end
+        UI.setColor(active and accent or UI.COLORS.dim, 0.7)
+        love.graphics.rectangle("line", r.x, r.y, r.w, r.h, 3, 3)
+        local label = ("#%d  %s · %s"):format(i, Decor.KIND_LABELS[d.kind], Decor.LAYER_LABELS[d.layer])
+        UI.text(r.x + 8, r.y + 1, label, active and UI.COLORS.text or UI.COLORS.muted)
+        UI.button({ x = r.x + r.w - 24, y = r.y + 1, w = 20, h = r.h - 2 }, "X", { style = "danger" })
     end
     if #setup.decorConfigs > shown then
-        love.graphics.setColor(0.70, 0.78, 0.90, 0.8)
-        love.graphics.print(("(+%d more)"):format(#setup.decorConfigs - shown), p.x + 12, decorListRect(shown).y + 20)
+        UI.text(p.x + 14, decorListRect(shown).y + 18, ("+%d more — click one on the map"):format(#setup.decorConfigs - shown), UI.COLORS.dim)
+    end
+end
+
+local function drawHazardPanel(setup)
+    local p = Setup.HAZARD_PANEL
+    local accent = { 0.95, 0.62, 0.35, 1.0 }
+    UI.panel(p, accent)
+    UI.title(p, ("HAZARDS · %d"):format(#setup.hazardConfigs), accent)
+
+    UI.button(Setup.HAZARD_BTN_ADD_BOUNCE, "+ Bounce", { style = "primary" })
+    UI.button(Setup.HAZARD_BTN_ADD_SPIKE, "+ Spike", { style = "primary" })
+    UI.button(Setup.HAZARD_BTN_ADD_WATER, "+ Water", { style = "primary" })
+    UI.button(Setup.HAZARD_BTN_DELETE, "Delete", { style = "danger" })
+
+    local shown = math.min(#setup.hazardConfigs, 6)
+    if shown == 0 then
+        UI.empty(p.x + 12, p.y + 76, p.w - 24, "No hazards yet.\nAdd a Bounce, Spike or Water above.")
+    end
+    local mx, my = love.mouse.getPosition()
+    for i = 1, shown do
+        local r = hazardListRect(i)
+        local cfg = setup.hazardConfigs[i]
+        local active = (i == setup.hazardSelected)
+        local hovered = not active and mx >= r.x and mx <= r.x + r.w and my >= r.y and my <= r.y + r.h
+        if active then
+            UI.setColor(UI.COLORS.rowActive)
+        elseif hovered then
+            UI.setColor({ 0.15, 0.18, 0.26, 0.95 })
+        else
+            UI.setColor(UI.COLORS.row)
+        end
+        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h, 3, 3)
+        if active then
+            UI.setColor(accent)
+            love.graphics.rectangle("fill", r.x, r.y + 3, 2, r.h - 6, 1, 1)
+        end
+        UI.setColor(active and accent or UI.COLORS.dim, 0.7)
+        love.graphics.rectangle("line", r.x, r.y, r.w, r.h, 3, 3)
+        local label = ("#%d  %s  %dx%d"):format(i, hazardLabel(cfg.kind), math.floor(cfg.w + 0.5), math.floor(cfg.h + 0.5))
+        UI.text(r.x + 8, r.y + 2, label, active and UI.COLORS.text or UI.COLORS.muted)
+        UI.button({ x = r.x + r.w - 24, y = r.y + 1, w = 20, h = r.h - 2 }, "X", { style = "danger" })
     end
 
-    love.graphics.setColor(0.62, 0.72, 0.85, 0.95)
-    love.graphics.print("[ ] Select  +/- Scale  Del Remove  1/2/3 Layer", p.x + 10, p.y + p.h - 20)
+    local cfg = setup:getSelectedHazard()
+    if cfg then
+        local fields = Setup.HAZARD_FIELDS[cfg.kind]
+        for i, fd in ipairs(fields) do
+            local r = hazardFieldRect(i)
+            local active = (i == setup.hazardFieldIndex)
+            local minus, plus = hazardFieldButtonRects(i)
+            local value = cfg[fd.key] or fd.min
+            UI.fieldRow(r, fd.label, formatFieldValue(fd, value), active, minus, plus)
+        end
+    else
+        UI.empty(p.x + 12, p.y + 190, p.w - 24, "Select a hazard to edit its values.\nUse the buttons above to add one.")
+    end
+end
+
+local function drawGoalPanel(setup)
+    local p = Setup.GOAL_PANEL
+    local obj = setup.objective
+    local accent = { 0.35, 0.95, 0.55, 1.0 }
+    UI.panel(p, accent)
+    UI.header(p, "BONE OBJECTIVE", obj.enabled and "Enabled" or "Disabled", accent)
+
+    UI.button(Setup.GOAL_BTN_TOGGLE, obj.enabled and "E · Enabled" or "E · Disabled", {
+        active = obj.enabled,
+        activeFill = { 0.12, 0.34, 0.24, 0.96 },
+        activeBorder = accent,
+        style = obj.enabled and "ghost" or "danger",
+    })
+    local n = math.max(1, #setup.enemySpawns)
+    local carrierIdx = math.min(obj.carrierIndex or 1, n)
+    local carrierLabel = (#setup.enemySpawns > 0) and ("Carrier #" .. carrierIdx) or "Carrier · none"
+    UI.button(Setup.GOAL_BTN_CARRIER, carrierLabel, { style = "ghost" })
+
+    local y = p.y + 166
+    UI.text(p.x + 14, y, "Doghouse tile", UI.COLORS.muted)
+    UI.text(p.x + 150, y, ("%d, %d"):format(obj.doghouse.tx, obj.doghouse.ty), UI.COLORS.text)
+    y = y + 24
+    UI.text(p.x + 14, y, "Carrier enemy", UI.COLORS.muted)
+    local carrierDetail = (#setup.enemySpawns > 0)
+        and ("#%d · %s"):format(carrierIdx, Archetypes.get(setup.enemySpawns[carrierIdx].archetype).name)
+        or "add an enemy first"
+    UI.text(p.x + 150, y, carrierDetail, UI.COLORS.text)
+    y = y + 34
+    UI.text(p.x + 14, y, "LMB / drag", UI.COLORS.key)
+    UI.text(p.x + 120, y, "Move the doghouse zone", UI.COLORS.muted)
+    y = y + 20
+    UI.text(p.x + 14, y, "RMB", UI.COLORS.key)
+    UI.text(p.x + 120, y, "Reset doghouse to player spawn", UI.COLORS.muted)
+    y = y + 20
+    UI.text(p.x + 14, y, "[ / ]", UI.COLORS.key)
+    UI.text(p.x + 120, y, "Cycle bone carrier enemy", UI.COLORS.muted)
+    y = y + 20
+    UI.text(p.x + 14, y, "E", UI.COLORS.key)
+    UI.text(p.x + 120, y, "Toggle objective on / off", UI.COLORS.muted)
+    y = y + 28
+    UI.text(p.x + 14, y, "Carrier flees with the bone. Hit it to drop,", UI.COLORS.dim)
+    UI.text(p.x + 14, y + 16, "grab the bone, and return it to the doghouse.", UI.COLORS.dim)
 end
 
 function Setup:drawUI(tilemap, showFullDebug, platforms)
-    -- Tool bar
+    love.graphics.setFont(UI.font(12))
+
+    -- Tool bar: editing tools on the left, map-growth controls after a divider
     local tools = {
         { id = "actors", rect = Setup.BTN_ACTORS, label = "[A] Actors" },
         { id = "tiles", rect = Setup.BTN_TILES, label = "[T] Tiles" },
         { id = "platforms", rect = Setup.BTN_PLATFORMS, label = "[P] Platforms" },
         { id = "hazards", rect = Setup.BTN_HAZARDS, label = "[H] Hazards" },
         { id = "decor", rect = Setup.BTN_DECOR, label = "[G] Decor" },
+        { id = "goal", rect = Setup.BTN_GOAL, label = "[O] Goal" },
     }
     for _, tool in ipairs(tools) do
-        local r = tool.rect
-        local active = (self.tool == tool.id)
-        if active then
-            love.graphics.setColor(0.20, 0.42, 0.60, 0.96)
-        else
-            love.graphics.setColor(0.11, 0.14, 0.19, 0.90)
-        end
-        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(active and 0.55 or 0.32, active and 0.85 or 0.40, active and 1.0 or 0.50, 1.0)
-        love.graphics.rectangle("line", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(1, 1, 1, 1)
-        love.graphics.printf(tool.label, r.x, r.y + 4, r.w, "center")
+        UI.button(tool.rect, tool.label, {
+            active = (self.tool == tool.id),
+            activeFill = { 0.18, 0.36, 0.52, 0.96 },
+            activeBorder = UI.COLORS.accent,
+        })
     end
+    UI.vline(548, 34, 22, UI.COLORS.dim)
+    UI.button(Setup.BTN_ADD_COLS, "+ Cols", { style = "ghost" })
+    UI.button(Setup.BTN_ADD_ROWS, "+ Rows", { style = "ghost" })
 
-    local extendButtons = {
-        { rect = Setup.BTN_ADD_COLS, label = "+ Cols" },
-        { rect = Setup.BTN_ADD_ROWS, label = "+ Rows" },
-    }
-    for _, b in ipairs(extendButtons) do
-        local r = b.rect
-        love.graphics.setColor(0.16, 0.28, 0.22, 0.94)
-        love.graphics.rectangle("fill", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(0.42, 0.82, 0.58, 0.95)
-        love.graphics.rectangle("line", r.x, r.y, r.w, r.h)
-        love.graphics.setColor(1, 1, 1, 1)
-        love.graphics.printf(b.label, r.x, r.y + 4, r.w, "center")
-    end
-
-    -- Top Setup Bar (0..32)
-    love.graphics.setColor(0.06, 0.07, 0.10, 0.92)
-    love.graphics.rectangle("fill", 8, 4, 868, 24)
+    -- Top setup status bar
+    love.graphics.setColor(0.05, 0.06, 0.09, 0.92)
+    love.graphics.rectangle("fill", 8, 4, 868, 24, 4, 4)
+    UI.setColor(UI.COLORS.accent, 0.9)
+    love.graphics.rectangle("fill", 8, 8, 3, 16, 1, 1)
 
     local targetLabel
     if self.tool == "tiles" then
@@ -2181,261 +2662,227 @@ function Setup:drawUI(tilemap, showFullDebug, platforms)
         else
             targetLabel = ("Decorations (%d)"):format(#self.decorConfigs)
         end
+    elseif self.tool == "hazards" then
+        local cfg = self:getSelectedHazard()
+        if cfg then
+            targetLabel = ("Hazard #%d %s"):format(self.hazardSelected, hazardLabel(cfg.kind))
+        else
+            targetLabel = ("Hazards (%d)"):format(#self.hazardConfigs)
+        end
+    elseif self.tool == "goal" then
+        local obj = self.objective
+        local carrierIdx = math.min(obj.carrierIndex or 1, math.max(1, #self.enemySpawns))
+        targetLabel = ("Objective %s · carrier #%d · doghouse %d,%d"):format(
+            obj.enabled and "ON" or "OFF",
+            carrierIdx,
+            obj.doghouse.tx,
+            obj.doghouse.ty
+        )
     elseif self.selected == "player" then
-        targetLabel = "PLAYER"
+        targetLabel = "Player · " .. Archetypes.get(self.playerSpawn.archetype).name
     elseif type(self.selected) == "number" and self.enemySpawns[self.selected] then
         local d = Archetypes.get(self.enemySpawns[self.selected].archetype)
-        targetLabel = ("Enemy #%d %s"):format(self.selected, d.name)
+        targetLabel = ("Enemy #%d · %s"):format(self.selected, d.name)
     else
         local d = Archetypes.get(self.brushIndex)
-        targetLabel = ("Brush [%s] %s"):format(d.key, d.name)
+        targetLabel = ("Brush · %s"):format(d.name)
     end
 
-    local hint
-    if self.tool == "tiles" then
-        hint = "L-Paint  R-Erase  [ ] Tile"
-    elseif self.tool == "platforms" then
-        hint = "L-Drag Handles  [ ] Select  +/- Field"
-    elseif self.tool == "decor" then
-        hint = "L-Place/Drag  R-Remove  [ ] Select  1/2/3 Layer"
-    else
-        hint = "L-Drag Move  R-Click Remove"
-    end
+    local toolNames = {
+        actors = "Actors",
+        tiles = "Tiles",
+        platforms = "Platforms",
+        hazards = "Hazards",
+        decor = "Decor",
+        goal = "Goal",
+    }
+    local font = love.graphics.getFont()
+    local bx = UI.badge(18, 8, "SETUP", UI.COLORS.accent)
+    local enemyText = ("%d enemies"):format(#self.enemySpawns)
+    UI.text(bx + 10, 9, enemyText, UI.COLORS.muted)
+    local sepX = bx + 10 + font:getWidth(enemyText) + 12
+    UI.vline(sepX, 9, 14, UI.COLORS.dim)
+    local toolText = toolNames[self.tool] or self.tool
+    UI.text(sepX + 10, 9, toolText, UI.COLORS.accent)
+    local targetX = sepX + 10 + font:getWidth(toolText) + 14
+    UI.text(targetX, 9, targetLabel, UI.COLORS.text)
 
-    love.graphics.setColor(0.92, 0.96, 1.0, 1.0)
-    local topText = ("SETUP %d  |  %s  |  %s  |  [M] Menu  Nav:%s"):format(
-        #self.enemySpawns,
-        targetLabel,
-        hint,
-        showFullDebug and "ON" or "OFF"
-    )
-    love.graphics.print(topText, 14, 9)
+    local navText = "Nav " .. (showFullDebug and "ON" or "OFF")
+    local navColor = showFullDebug and UI.COLORS.good or UI.COLORS.dim
+    local menuText = "[M] Menu"
+    local rightEdge = 8 + 868 - 12
+    UI.text(rightEdge - font:getWidth(menuText), 9, menuText, UI.COLORS.key)
+    UI.text(rightEdge - font:getWidth(menuText) - 16 - font:getWidth(navText), 9, navText, navColor)
 
-    -- Clear [X] button
-    love.graphics.setColor(0.32, 0.15, 0.16, 1.0)
-    love.graphics.rectangle("fill", Setup.BTN_CLEAR.x, Setup.BTN_CLEAR.y, Setup.BTN_CLEAR.w, Setup.BTN_CLEAR.h)
-    love.graphics.setColor(0.90, 0.45, 0.45, 1.0)
-    love.graphics.rectangle("line", Setup.BTN_CLEAR.x, Setup.BTN_CLEAR.y, Setup.BTN_CLEAR.w, Setup.BTN_CLEAR.h)
-    love.graphics.setColor(1, 1, 1, 1)
-    love.graphics.printf("[X] Clear", Setup.BTN_CLEAR.x, Setup.BTN_CLEAR.y + 5, Setup.BTN_CLEAR.w, "center")
+    UI.button(Setup.BTN_CLEAR, "[X] Clear", { style = "danger" })
+    UI.button(Setup.BTN_DEFAULT, "[D] Default", { style = "ghost" })
+    UI.button(Setup.BTN_SAVE, "[S] Save", { style = "ghost" })
+    UI.button(Setup.BTN_START, "[Enter] START", { style = "primary" })
 
-    -- Defaults [D] button
-    love.graphics.setColor(0.16, 0.22, 0.30, 1.0)
-    love.graphics.rectangle("fill", Setup.BTN_DEFAULT.x, Setup.BTN_DEFAULT.y, Setup.BTN_DEFAULT.w, Setup.BTN_DEFAULT.h)
-    love.graphics.setColor(0.48, 0.68, 0.90, 1.0)
-    love.graphics.rectangle("line", Setup.BTN_DEFAULT.x, Setup.BTN_DEFAULT.y, Setup.BTN_DEFAULT.w, Setup.BTN_DEFAULT.h)
-    love.graphics.setColor(1, 1, 1, 1)
-    love.graphics.printf("[D] Default", Setup.BTN_DEFAULT.x, Setup.BTN_DEFAULT.y + 5, Setup.BTN_DEFAULT.w, "center")
-
-    -- Save [S] button
-    love.graphics.setColor(0.16, 0.28, 0.20, 1.0)
-    love.graphics.rectangle("fill", Setup.BTN_SAVE.x, Setup.BTN_SAVE.y, Setup.BTN_SAVE.w, Setup.BTN_SAVE.h)
-    love.graphics.setColor(0.40, 0.85, 0.58, 1.0)
-    love.graphics.rectangle("line", Setup.BTN_SAVE.x, Setup.BTN_SAVE.y, Setup.BTN_SAVE.w, Setup.BTN_SAVE.h)
-    love.graphics.setColor(1, 1, 1, 1)
-    love.graphics.printf("[S] Save", Setup.BTN_SAVE.x, Setup.BTN_SAVE.y + 5, Setup.BTN_SAVE.w, "center")
-
-    -- START button
-    love.graphics.setColor(0.14, 0.52, 0.28, 1.0)
-    love.graphics.rectangle("fill", Setup.BTN_START.x, Setup.BTN_START.y, Setup.BTN_START.w, Setup.BTN_START.h)
-    love.graphics.setColor(0.38, 0.95, 0.58, 1.0)
-    love.graphics.rectangle("line", Setup.BTN_START.x, Setup.BTN_START.y, Setup.BTN_START.w, Setup.BTN_START.h)
-    love.graphics.setColor(1, 1, 1, 1)
-    love.graphics.printf("[Enter] START", Setup.BTN_START.x, Setup.BTN_START.y + 5, Setup.BTN_START.w, "center")
-
-    -- Tool-specific panel
+    -- Tool-specific inspector panel
     if self.tool == "actors" then
-    local sel = self:getSelectedSpawn()
-    if sel then
-        local p = Setup.STAT_PANEL
-        love.graphics.setColor(0.06, 0.08, 0.12, 0.90)
-        love.graphics.rectangle("fill", p.x, p.y, p.w, p.h)
-        love.graphics.setColor(0.42, 0.62, 0.85, 0.9)
-        love.graphics.rectangle("line", p.x, p.y, p.w, p.h)
+        local sel = self:getSelectedSpawn()
+        local rect = self:getStatPanelRect()
+        local accent = { 0.44, 0.78, 1.0, 1.0 }
+        UI.panel(rect, accent)
+        if sel then
+            local subtitle
+            if self.selected == "player" then
+                subtitle = "Player · " .. Archetypes.get(self.playerSpawn.archetype).name
+            else
+                local def = Archetypes.get(sel.archetype)
+                subtitle = ("Enemy #%d · %s"):format(self.selected, def.name)
+            end
+            UI.header(rect, "ACTOR INSPECTOR", subtitle, accent)
 
-        local title
-        if self.selected == "player" then
-            title = "PLAYER STATS"
+            UI.section(rect.x + 14, rect.y + 58, rect.w - 28, "COMBAT STATS")
+            local fields = self:getFields()
+            local patrolLabelDrawn = false
+            for i, sd in ipairs(fields) do
+                if sd.store == "patrol" and not patrolLabelDrawn then
+                    UI.section(rect.x + 14, rect.y + 198, rect.w - 28, "PATROL AREA")
+                    patrolLabelDrawn = true
+                end
+                local r = statRowRect(i)
+                local active = (i == self.statIndex)
+                local minus, plus = statButtonRects(i)
+                local value = fieldValue(sel, sd)
+                UI.fieldRow(r, sd.label, formatFieldValue(sd, value), active, minus, plus)
+            end
+            if self.selected == "player" then
+                UI.text(rect.x + 14, rect.y + 184, "Combat stats for the player.", UI.COLORS.dim)
+            else
+                UI.text(rect.x + 14, rect.y + 382, "Drag the green corners on the map to resize.", UI.COLORS.dim)
+            end
         else
-            title = ("ENEMY #%d STATS"):format(self.selected)
+            UI.header(rect, "ACTOR INSPECTOR", "No selection", accent)
+            UI.empty(rect.x + 24, rect.y + 70, rect.w - 48, "Click the player or an enemy on the map to edit its stats and patrol area.\n\nClick an empty tile to place the selected archetype.")
         end
-        love.graphics.setColor(0.92, 0.96, 1.0, 1.0)
-        love.graphics.print(title, p.x + 12, p.y + 9)
-
-        for i, sd in ipairs(Setup.STATS) do
-            local r = statRowRect(i)
-            local active = (i == self.statIndex)
-            if active then
-                love.graphics.setColor(0.18, 0.30, 0.44, 0.9)
-                love.graphics.rectangle("fill", r.x, r.y - 1, r.w, r.h + 2)
-            end
-
-            love.graphics.setColor(active and 1.0 or 0.82, active and 1.0 or 0.86, active and 1.0 or 0.92, 1.0)
-            love.graphics.print(sd.label, r.x + 6, r.y + 5)
-
-            local value = (sel.stats and sel.stats[sd.key]) or 0
-            local valueStr = (sd.decimals and sd.decimals > 0)
-                and (("%." .. sd.decimals .. "f"):format(value))
-                or tostring(math.floor(value + 0.5))
-            love.graphics.printf(valueStr, r.x + r.w - 160, r.y + 5, 50, "right")
-
-            local minus, plus = statButtonRects(i)
-            for _, b in ipairs({ minus, plus }) do
-                love.graphics.setColor(0.22, 0.28, 0.38, 1.0)
-                love.graphics.rectangle("fill", b.x, b.y, b.w, b.h)
-                love.graphics.setColor(0.55, 0.72, 0.95, 1.0)
-                love.graphics.rectangle("line", b.x, b.y, b.w, b.h)
-            end
-            love.graphics.setColor(1, 1, 1, 1)
-            love.graphics.printf("-", minus.x, minus.y + 4, minus.w, "center")
-            love.graphics.printf("+", plus.x, plus.y + 4, plus.w, "center")
-        end
-
-        love.graphics.setColor(0.62, 0.72, 0.85, 0.95)
-        love.graphics.print("[ ] Stat   -/= Adjust   [S] Save", p.x + 12, p.y + p.h - 20)
-    elseif self.selected == nil then
-        love.graphics.setColor(0.75, 0.82, 0.92, 0.75)
-        love.graphics.print("Select the player or an enemy to edit its stats", 892, 312)
-    end
     elseif self.tool == "tiles" then
         drawTilePalette(self)
     elseif self.tool == "platforms" then
         drawPlatformPanel(self, platforms)
     elseif self.tool == "hazards" then
-        love.graphics.setColor(0.12, 0.12, 0.18, 0.95)
-        love.graphics.rectangle("fill", Setup.HAZARD_PANEL.x, Setup.HAZARD_PANEL.y, Setup.HAZARD_PANEL.w, Setup.HAZARD_PANEL.h)
-        love.graphics.setColor(0.42, 0.62, 0.85, 0.9)
-        love.graphics.rectangle("line", Setup.HAZARD_PANEL.x, Setup.HAZARD_PANEL.y, Setup.HAZARD_PANEL.w, Setup.HAZARD_PANEL.h)
-        love.graphics.setColor(0.92, 0.96, 1.0, 1.0)
-        love.graphics.print("HAZARDS", Setup.HAZARD_PANEL.x + 12, Setup.HAZARD_PANEL.y + 9)
-
-        local addButtons = {
-            { rect = Setup.HAZARD_BTN_ADD_BOUNCE, label = "Bounce", kind = "bounce" },
-            { rect = Setup.HAZARD_BTN_ADD_SPIKE, label = "Spike", kind = "spike" },
-            { rect = Setup.HAZARD_BTN_ADD_WATER, label = "Water", kind = "water" },
-        }
-        for _, b in ipairs(addButtons) do
-            love.graphics.setColor(0.20, 0.34, 0.52, 1.0)
-            love.graphics.rectangle("fill", b.rect.x, b.rect.y, b.rect.w, b.rect.h)
-            love.graphics.setColor(0.55, 0.78, 1.0, 1.0)
-            love.graphics.rectangle("line", b.rect.x, b.rect.y, b.rect.w, b.rect.h)
-            love.graphics.setColor(1, 1, 1, 1)
-            love.graphics.printf("+" .. b.label, b.rect.x, b.rect.y + 4, b.rect.w, "center")
-        end
-        love.graphics.setColor(0.42, 0.16, 0.16, 1.0)
-        love.graphics.rectangle("fill", Setup.HAZARD_BTN_DELETE.x, Setup.HAZARD_BTN_DELETE.y, Setup.HAZARD_BTN_DELETE.w, Setup.HAZARD_BTN_DELETE.h)
-        love.graphics.setColor(0.90, 0.45, 0.45, 1.0)
-        love.graphics.rectangle("line", Setup.HAZARD_BTN_DELETE.x, Setup.HAZARD_BTN_DELETE.y, Setup.HAZARD_BTN_DELETE.w, Setup.HAZARD_BTN_DELETE.h)
-        love.graphics.setColor(1, 1, 1, 1)
-        love.graphics.printf("Delete", Setup.HAZARD_BTN_DELETE.x, Setup.HAZARD_BTN_DELETE.y + 4, Setup.HAZARD_BTN_DELETE.w, "center")
-
-        local shown = math.min(#self.hazardConfigs, 6)
-        if shown == 0 then
-            love.graphics.setColor(0.70, 0.78, 0.90, 0.8)
-            love.graphics.print("No hazards yet. Add one above.", Setup.HAZARD_PANEL.x + 12, Setup.HAZARD_PANEL.y + 64)
-        end
-        for i = 1, shown do
-            local r = hazardListRect(i)
-            local cfg = self.hazardConfigs[i]
-            local active = (i == self.hazardSelected)
-            if active then
-                love.graphics.setColor(0.22, 0.38, 0.56, 0.95)
-            else
-                love.graphics.setColor(0.10, 0.13, 0.18, 0.95)
-            end
-            love.graphics.rectangle("fill", r.x, r.y, r.w, r.h)
-            love.graphics.setColor(active and 0.80 or 0.35, active and 0.95 or 0.48, 1.0, 0.95)
-            love.graphics.rectangle("line", r.x, r.y, r.w, r.h)
-            love.graphics.setColor(1.0, 1.0, 1.0, 1.0)
-            local label = ("#%d %s  w=%d h=%d"):format(i, hazardLabel(cfg.kind), math.floor(cfg.w + 0.5), math.floor(cfg.h + 0.5))
-            love.graphics.print(label, r.x + 6, r.y + 3)
-            local delR = { x = r.x + r.w - 26, y = r.y, w = 22, h = r.h }
-            love.graphics.setColor(0.55, 0.20, 0.20, 1.0)
-            love.graphics.rectangle("fill", delR.x, delR.y, delR.w, delR.h)
-            love.graphics.setColor(1.0, 0.85, 0.85, 1.0)
-            love.graphics.printf("X", delR.x, delR.y + 2, delR.w, "center")
-        end
-
-        local cfg = self:getSelectedHazard()
-        if cfg then
-            local fields = Setup.HAZARD_FIELDS[cfg.kind]
-            for i, fd in ipairs(fields) do
-                local r = hazardFieldRect(i)
-                local active = (i == self.hazardFieldIndex)
-                if active then
-                    love.graphics.setColor(0.18, 0.30, 0.44, 0.9)
-                    love.graphics.rectangle("fill", r.x, r.y - 1, r.w, r.h + 2)
-                end
-                love.graphics.setColor(active and 1.0 or 0.82, active and 1.0 or 0.86, active and 1.0 or 0.92, 1.0)
-                love.graphics.print(fd.label, r.x + 6, r.y + 4)
-                local value = cfg[fd.key] or fd.min
-                local valueStr = (fd.decimals and fd.decimals > 0)
-                    and (("%." .. fd.decimals .. "f"):format(value))
-                    or tostring(math.floor(value + 0.5))
-                love.graphics.printf(valueStr, r.x + r.w - 160, r.y + 4, 50, "right")
-                local minus, plus = hazardFieldButtonRects(i)
-                for _, b in ipairs({ minus, plus }) do
-                    love.graphics.setColor(0.22, 0.28, 0.38, 1.0)
-                    love.graphics.rectangle("fill", b.x, b.y, b.w, b.h)
-                    love.graphics.setColor(0.55, 0.72, 0.95, 1.0)
-                    love.graphics.rectangle("line", b.x, b.y, b.w, b.h)
-                end
-                love.graphics.setColor(1, 1, 1, 1)
-                love.graphics.printf("-", minus.x, minus.y + 3, minus.w, "center")
-                love.graphics.printf("+", plus.x, plus.y + 3, plus.w, "center")
-            end
-        else
-            love.graphics.setColor(0.70, 0.78, 0.90, 0.8)
-            love.graphics.print("Select a hazard to edit its values.", Setup.HAZARD_PANEL.x + 12, Setup.HAZARD_PANEL.y + 186)
-        end
-
-        love.graphics.setColor(0.62, 0.72, 0.85, 0.95)
-        love.graphics.print("[ ] Select  +/- Field  Del Remove  Drag: Move/Aim", Setup.HAZARD_PANEL.x + 10, Setup.HAZARD_PANEL.y + Setup.HAZARD_PANEL.h - 20)
+        drawHazardPanel(self)
     elseif self.tool == "decor" then
         drawDecorPanel(self)
+    elseif self.tool == "goal" then
+        drawGoalPanel(self)
     end
 
-    -- Save-name prompt / status
-    if self.savePrompt then
-        local bw, bh = 420, 96
-        local bx, by = (1280 - bw) * 0.5, (720 - bh) * 0.5
-        love.graphics.setColor(0.05, 0.06, 0.09, 0.95)
-        love.graphics.rectangle("fill", bx, by, bw, bh)
-        love.graphics.setColor(0.45, 0.70, 1.0, 1.0)
-        love.graphics.rectangle("line", bx, by, bw, bh)
-        love.graphics.setColor(1, 1, 1, 1)
-        love.graphics.print("Save level as:", bx + 16, by + 14)
-        love.graphics.setColor(0.35, 0.95, 1.0, 1.0)
-        love.graphics.print(self.saveName .. "_", bx + 16, by + 40)
-        love.graphics.setColor(0.70, 0.78, 0.90, 1.0)
-        love.graphics.print("[Enter] Save    [Esc] Cancel", bx + 16, by + 68)
-    elseif self.saveFlash > 0 and self.saveMessage then
-        love.graphics.setColor(0.05, 0.08, 0.06, 0.90)
-        love.graphics.rectangle("fill", 470, 40, 340, 28)
-        love.graphics.setColor(0.45, 0.95, 0.6, 1.0)
-        love.graphics.printf(self.saveMessage, 470, 46, 340, "center")
-    end
-
-
-    -- Bottom Archetype Bar (highlights active selection/brush type)
+    -- Contextual control hints strip (above the bottom archetype bar)
+    local helpY = Setup.HELP_Y
+    love.graphics.setColor(0.05, 0.06, 0.09, 0.90)
+    love.graphics.rectangle("fill", 8, helpY, 1264, 18, 3, 3)
+    local helpHints
     if self.tool == "actors" then
-    local activeIdx = self:getActiveArchetypeIndex()
-    local slotW = 1280 / #Archetypes.LIST
-    for i, def in ipairs(Archetypes.LIST) do
-        local x = (i - 1) * slotW
-        local selected = (i == activeIdx)
-        if selected then
-            love.graphics.setColor(0.58, 0.34, 0.18, 1.0)
-        else
-            love.graphics.setColor(0.11, 0.13, 0.17, 1.0)
-        end
-        love.graphics.rectangle("fill", x + 1, 705, slotW - 2, 14)
-        love.graphics.setColor(selected and 1.0 or 0.35, selected and 0.80 or 0.40, selected and 0.35 or 0.48, 1.0)
-        love.graphics.rectangle("line", x + 1, 705, slotW - 2, 14)
-
-        love.graphics.setColor(selected and 1.0 or 0.78, selected and 1.0 or 0.82, selected and 1.0 or 0.88, 1.0)
-        love.graphics.print(("[%s] %s"):format(def.key, def.name), x + 6, 705)
+        helpHints = {
+            { "LMB", "Select / drag spawn" },
+            { "RMB", "Remove" },
+            { "[ ]", "Field" },
+            { "-/=", "Adjust" },
+        }
+    elseif self.tool == "tiles" then
+        helpHints = {
+            { "LMB", "Paint" },
+            { "RMB", "Erase" },
+            { "[ ]", "Cycle tile" },
+        }
+    elseif self.tool == "platforms" then
+        helpHints = {
+            { "LMB", "Drag / select" },
+            { "[ ]", "Platform" },
+            { "-/=", "Field" },
+            { "Del", "Remove" },
+        }
+    elseif self.tool == "hazards" then
+        helpHints = {
+            { "LMB", "Drag / aim" },
+            { "RMB", "Remove" },
+            { "[ ]", "Hazard" },
+            { "-/=", "Field" },
+        }
+    elseif self.tool == "goal" then
+        helpHints = {
+            { "LMB", "Move doghouse" },
+            { "RMB", "Reset to spawn" },
+            { "[ ]", "Carrier" },
+            { "E", "On / Off" },
+        }
+    else
+        helpHints = {
+            { "LMB", "Place / drag" },
+            { "RMB", "Remove" },
+            { "1/2/3", "Layer" },
+            { "[ ]", "Select" },
+        }
     end
+    UI.hints(18, helpY + 1, helpHints, 16)
+
+    local globalHints = {
+        { "Enter", "Play" },
+        { "S", "Save" },
+        { "M", "Menu" },
+        { "Arrows", "Pan" },
+    }
+    local globalW = UI.hintsWidth(globalHints, 16)
+    UI.hints(1272 - 14 - globalW, helpY + 1, globalHints, 16)
+
+    -- Save-name prompt / status toast
+    if self.savePrompt then
+        local bw, bh = 440, 120
+        local rect = { x = (1280 - bw) * 0.5, y = (720 - bh) * 0.5, w = bw, h = bh }
+        UI.panel(rect, UI.COLORS.accent)
+        UI.title(rect, "SAVE LEVEL", UI.COLORS.accent)
+        UI.text(rect.x + 18, rect.y + 40, "Level name", UI.COLORS.muted)
+        love.graphics.setColor(0.05, 0.07, 0.10, 1.0)
+        love.graphics.rectangle("fill", rect.x + 18, rect.y + 58, rect.w - 36, 28, 4, 4)
+        love.graphics.setColor(0.35, 0.60, 0.85, 1.0)
+        love.graphics.rectangle("line", rect.x + 18, rect.y + 58, rect.w - 36, 28, 4, 4)
+        UI.text(rect.x + 28, rect.y + 65, self.saveName .. "_", UI.COLORS.key)
+        UI.hints(rect.x + 18, rect.y + 96, { { "Enter", "Save" }, { "Esc", "Cancel" } }, 20)
+    elseif self.saveFlash > 0 and self.saveMessage then
+        local ok = not self.saveMessage:find("failed")
+        local accent = ok and UI.COLORS.good or UI.COLORS.danger
+        local font = love.graphics.getFont()
+        local tw = math.max(260, font:getWidth(self.saveMessage) + 48)
+        local rect = { x = (1280 - tw) * 0.5, y = 40, w = tw, h = 30 }
+        UI.panel(rect, accent)
+        UI.text(rect.x + 24, rect.y + 8, self.saveMessage, accent)
+    end
+
+    -- Bottom archetype bar (brush / selected enemy archetype)
+    if self.tool == "actors" then
+        local activeIdx = self:getActiveArchetypeIndex()
+        local slotW = 1280 / #Archetypes.LIST
+        local mx, my = love.mouse.getPosition()
+        local amber = { 1.0, 0.78, 0.40, 1.0 }
+        local font = love.graphics.getFont()
+        for i, def in ipairs(Archetypes.LIST) do
+            local x = (i - 1) * slotW
+            local selected = (i == activeIdx)
+            local hovered = my >= 704 and mx >= x and mx < x + slotW
+            if selected then
+                UI.setColor({ 0.30, 0.22, 0.12, 1.0 })
+            elseif hovered then
+                UI.setColor({ 0.15, 0.18, 0.24, 1.0 })
+            else
+                UI.setColor({ 0.10, 0.12, 0.16, 1.0 })
+            end
+            love.graphics.rectangle("fill", x + 1, 705, slotW - 2, 14, 2, 2)
+            if selected then
+                UI.setColor(amber)
+                love.graphics.rectangle("fill", x + 4, 705, slotW - 8, 2, 1, 1)
+            end
+            UI.setColor(selected and amber or UI.COLORS.dim, selected and 1.0 or 0.4)
+            love.graphics.rectangle("line", x + 1, 705, slotW - 2, 14, 2, 2)
+            local keyText = "[" .. def.key .. "]"
+            love.graphics.setColor(selected and { 1.0, 0.84, 0.50, 1.0 } or UI.COLORS.dim)
+            love.graphics.print(keyText, x + 6, 705)
+            local kw = font:getWidth(keyText)
+            love.graphics.setColor(selected and UI.COLORS.text or UI.COLORS.muted)
+            love.graphics.print(def.name, x + 6 + kw + 4, 705)
+        end
     end
 end
 

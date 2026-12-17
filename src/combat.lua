@@ -83,6 +83,11 @@ function Combat.applyDamage(target, damage, dirX, dirY, knockback)
     target.vy = target.vy + dirY * knockback * 0.65 - 75
     if target.hp <= 0 then
         target.alive = false
+    elseif target.ai and target.ai.provoke then
+        target.ai:provoke()
+    end
+    if target.onDamaged then
+        target.onDamaged(target, damage, dirX, dirY, knockback)
     end
 end
 
