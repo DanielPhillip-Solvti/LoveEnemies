@@ -145,6 +145,7 @@ local function spawnEnemy(archetypeId, tx, ty, stats, patrolCfg)
         y2 = ty2 * ts,
         aggro = pcfg.aggro or 340,
         aggroCooldown = pcfg.aggroCooldown or 5.0,
+        requiresLOS = pcfg.requiresLOS == true,
     }
     enemy.ai = AI.new(enemy, navgraph, patrol)
     actors[#actors + 1] = enemy
@@ -231,6 +232,7 @@ local function startLevelFromSetup()
     objective = Objective.new({
         enabled = objCfg and objCfg.enabled,
         carrierIndex = objCfg and objCfg.carrierIndex,
+        startWithPlayer = objCfg and objCfg.startWithPlayer,
         doghouse = objCfg and objCfg.doghouse,
     })
     objective:bind(player, enemies, tilemap, platforms, navgraph)

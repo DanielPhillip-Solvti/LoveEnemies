@@ -316,7 +316,11 @@ function AI:chooseState(player, threat, allEnemies, objective)
                 self.vantageNode = nil
                 self.evadeNode = nil
             end
-        elseif player.alive and d <= self.aggroRange then
+        elseif player.alive and d <= self.aggroRange
+           and (not (self.patrol and self.patrol.requiresLOS)
+                or self.hasLOS or d <= self.aggroRange * 0.35) then
+            -- Opt-in sight-based patrol awareness: cover blocks distant
+            -- notice; a close-range hearing radius still catches someone.
             self.engaged = true
             self.stateTimer = 0
             self.repathTimer = 0

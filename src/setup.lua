@@ -140,6 +140,7 @@ Setup.HAZARD_BTN_ADD_ECHO = { x = 1108, y = 128, w = 70, h = 22 }
 Setup.HAZARD_BTN_ADD_TARGET = { x = 1182, y = 128, w = 76, h = 22 }
 
 local CHANNEL_FIELD = { key = "channel", label = "Channel", values = { "", "A", "B", "C", "D" }, decimals = 0 }
+local PULSE_FIELD = { key = "pulse", label = "Pulse s", step = 0.5, min = 0, max = 30, decimals = 1 }
 
 Setup.HAZARD_FIELDS = {
     bounce = {
@@ -165,26 +166,32 @@ Setup.HAZARD_FIELDS = {
         { key = "w", label = "Width", step = 4, min = 8, max = 512, decimals = 0 },
         { key = "h", label = "Height", step = 8, min = 8, max = 512, decimals = 0 },
         CHANNEL_FIELD,
+        { key = "invert", label = "Mode", values = { false, true },
+          valueLabels = { [false] = "Normal", [true] = "Inverted" }, decimals = 0 },
     },
     lever = {
         { key = "w", label = "Width", step = 2, min = 8, max = 128, decimals = 0 },
         { key = "h", label = "Height", step = 2, min = 8, max = 128, decimals = 0 },
         CHANNEL_FIELD,
+        PULSE_FIELD,
     },
     plate = {
         { key = "w", label = "Width", step = 4, min = 16, max = 256, decimals = 0 },
         { key = "h", label = "Height", step = 2, min = 8, max = 64, decimals = 0 },
         CHANNEL_FIELD,
+        PULSE_FIELD,
     },
     echo_sensor = {
         { key = "w", label = "Width", step = 2, min = 12, max = 128, decimals = 0 },
         { key = "h", label = "Height", step = 2, min = 12, max = 128, decimals = 0 },
         CHANNEL_FIELD,
+        PULSE_FIELD,
     },
     attack_switch = {
         { key = "w", label = "Width", step = 2, min = 12, max = 128, decimals = 0 },
         { key = "h", label = "Height", step = 2, min = 12, max = 128, decimals = 0 },
         CHANNEL_FIELD,
+        PULSE_FIELD,
     },
 }
 
@@ -383,6 +390,7 @@ local function normalizePatrol(p, tx, ty)
         ty2 = clamp(ty2, 1, Tilemap.MAX_ROWS),
         aggro = clamp(numberOr(src.aggro, Setup.DEFAULT_PATROL.aggro), 60, 900),
         aggroCooldown = clamp(numberOr(src.aggroCooldown, Setup.DEFAULT_PATROL.aggroCooldown), 0, 20),
+        requiresLOS = src.requiresLOS == true,
     }
 end
 
@@ -428,6 +436,7 @@ local function normalizeObjective(src, playerSpawn)
     return {
         enabled = s.enabled ~= false,
         carrierIndex = clamp(math.floor(numberOr(s.carrierIndex, 1) + 0.5), 1, 99),
+        startWithPlayer = s.startWithPlayer == true,
         doghouse = {
             tx = clamp(math.floor(numberOr(dh.tx, spawn.tx) + 0.5), 1, Tilemap.MAX_COLS),
             ty = clamp(math.floor(numberOr(dh.ty, spawn.ty) + 0.5), 1, Tilemap.MAX_ROWS),
@@ -1271,6 +1280,7 @@ function Setup:toData()
                 ty2 = patrol.ty2,
                 aggro = patrol.aggro,
                 aggroCooldown = patrol.aggroCooldown,
+                requiresLOS = patrol.requiresLOS,
             },
         }
     end
@@ -1506,6 +1516,8 @@ function Setup:keypressed(key)
             self:cycleCarrier(-1)
         elseif key == "]" then
             self:cycleCarrier(1)
+        elseif key == "b" then
+            self.objective.startWithPlayer = not self.objective.startWithPlayer
         elseif key == "e" then
             self.objective.enabled = not self.objective.enabled
         end
@@ -2630,6 +2642,9 @@ local function drawHazardPanel(setup)
         UI.setColor(active and accent or UI.COLORS.dim, 0.7)
         love.graphics.rectangle("line", r.x, r.y, r.w, r.h, 3, 3)
         local chTag = (cfg.channel and cfg.channel ~= "") and (" [" .. cfg.channel .. "]") or ""
+        if cfg.kind == "gate" and cfg.invert then
+            chTag = chTag .. " INV"
+        end
         local label = ("#%d  %s%s  %dx%d"):format(i, hazardLabel(cfg.kind), chTag, math.floor(cfg.w + 0.5), math.floor(cfg.h + 0.5))
         UI.text(r.x + 8, r.y + 2, label, active and UI.COLORS.text or UI.COLORS.muted)
         UI.button({ x = r.x + r.w - 24, y = r.y + 1, w = 20, h = r.h - 2 }, "X", { style = "danger" })
@@ -2647,7 +2662,9 @@ local function drawHazardPanel(setup)
                 value = fd.values and fd.values[1] or fd.min
             end
             local valueStr
-            if fd.values then
+            if fd.valueLabels then
+                valueStr = fd.valueLabels[value] or tostring(value)
+            elseif fd.values then
                 valueStr = (value == "") and "None" or tostring(value)
             elseif type(value) == "number" then
                 valueStr = formatFieldValue(fd, value)
@@ -2683,11 +2700,12 @@ local function drawGoalPanel(setup)
     UI.text(p.x + 14, y, "Doghouse tile", UI.COLORS.muted)
     UI.text(p.x + 150, y, ("%d, %d"):format(obj.doghouse.tx, obj.doghouse.ty), UI.COLORS.text)
     y = y + 24
-    UI.text(p.x + 14, y, "Carrier enemy", UI.COLORS.muted)
-    local carrierDetail = (#setup.enemySpawns > 0)
-        and ("#%d · %s"):format(carrierIdx, Archetypes.get(setup.enemySpawns[carrierIdx].archetype).name)
-        or "add an enemy first"
-    UI.text(p.x + 150, y, carrierDetail, UI.COLORS.text)
+    UI.text(p.x + 14, y, "Bone starts", UI.COLORS.muted)
+    local holderDetail = obj.startWithPlayer and "with the player"
+        or ((#setup.enemySpawns > 0)
+            and ("#%d · %s"):format(carrierIdx, Archetypes.get(setup.enemySpawns[carrierIdx].archetype).name)
+            or "add an enemy first")
+    UI.text(p.x + 150, y, holderDetail, UI.COLORS.text)
     y = y + 34
     UI.text(p.x + 14, y, "LMB / drag", UI.COLORS.key)
     UI.text(p.x + 120, y, "Move the doghouse zone", UI.COLORS.muted)
@@ -2697,6 +2715,9 @@ local function drawGoalPanel(setup)
     y = y + 20
     UI.text(p.x + 14, y, "[ / ]", UI.COLORS.key)
     UI.text(p.x + 120, y, "Cycle bone carrier enemy", UI.COLORS.muted)
+    y = y + 20
+    UI.text(p.x + 14, y, "B", UI.COLORS.key)
+    UI.text(p.x + 120, y, "Toggle player starts with bone", UI.COLORS.muted)
     y = y + 20
     UI.text(p.x + 14, y, "E", UI.COLORS.key)
     UI.text(p.x + 120, y, "Toggle objective on / off", UI.COLORS.muted)
@@ -2767,9 +2788,9 @@ function Setup:drawUI(tilemap, showFullDebug, platforms)
     elseif self.tool == "goal" then
         local obj = self.objective
         local carrierIdx = math.min(obj.carrierIndex or 1, math.max(1, #self.enemySpawns))
-        targetLabel = ("Objective %s · carrier #%d · doghouse %d,%d"):format(
+        targetLabel = ("Objective %s · %s · doghouse %d,%d"):format(
             obj.enabled and "ON" or "OFF",
-            carrierIdx,
+            obj.startWithPlayer and "player holds bone" or ("carrier #" .. carrierIdx),
             obj.doghouse.tx,
             obj.doghouse.ty
         )

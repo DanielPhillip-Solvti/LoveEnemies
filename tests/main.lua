@@ -78,6 +78,7 @@ local function makeWorld(opts)
     local objective = Objective.new({
         enabled = opts.enabled ~= false,
         carrierIndex = opts.carrierIndex or 1,
+        startWithPlayer = opts.startWithPlayer or (setup.objective and setup.objective.startWithPlayer),
         doghouse = opts.doghouse or setup.objective.doghouse,
     })
     objective:bind(player, enemies, tilemap, platforms, navgraph)
@@ -179,6 +180,29 @@ test("goal editor helpers move doghouse and cycle carrier", function()
     setup.objective.enabled = false
     local data = setup:toData()
     expect(data.objective.enabled == false, "toggle should persist")
+
+    setup:setTool("goal")
+    setup:keypressed("b")
+    expect(setup.objective.startWithPlayer == true, "B should make the player start with the bone")
+    local data2 = setup:toData()
+    expect(data2.objective.startWithPlayer == true, "player-held start should serialize")
+    local s4 = Setup.new()
+    s4:fromData(data2)
+    expect(s4.objective.startWithPlayer == true, "player-held start should round-trip")
+end)
+
+test("start-with-player objective attaches the bone to the player and still delivers", function()
+    local w = makeWorld({ enemyLimit = 1, startWithPlayer = true })
+    expect(w.objective.state == "carried", "objective should start carried")
+    expect(w.objective.holder == w.player, "player should start with the bone")
+    expect(w.player.hasBone == true, "player.hasBone should be set")
+    expect(w.player.speedMul == Objective.CARRY_SPEED_MUL, "player should be slowed while carrying")
+    expect(w.enemies[1].ai.state ~= "KEEP_AWAY", "enemy should not be the carrier")
+
+    w.player.x = w.objective.doghouse.x
+    w.player.y = w.objective.doghouse.y
+    w.objective:update(1 / 60, w.actors, w.tilemap, w.platforms, nil)
+    expect(w.objective.state == "delivered", "bringing the starting bone to the doghouse should win")
 end)
 
 test("bind attaches bone to carrier and carrier flees away", function()
@@ -561,6 +585,30 @@ test("setup round-trips new hazard devices and channel fields", function()
     end
     expect(b2.channel == "B" and b2.redirectAngle == 15, "bounce channel/redirect should persist")
     expect(sp2.channel == "C", "spike channel should persist")
+
+    local gateCfg = { kind = "gate", x = 100, y = 100, w = 32, h = 96, channel = "A", invert = true }
+    local leverCfg = { kind = "lever", x = 50, y = 400, w = 28, h = 36, channel = "A", pulse = 2.5 }
+    local s3 = Setup.new()
+    s3:fromData({
+        hazards = { gateCfg, leverCfg },
+        tileLayout = { "####", "#..#", "#..#", "####" },
+    })
+    expect(s3.hazardConfigs[1].invert == true, "inverted gate should load")
+    expect(s3.hazardConfigs[2].pulse == 2.5, "pulse trigger should load")
+    local rt = s3:toData()
+    expect(rt.hazards[1].invert == true and rt.hazards[2].pulse == 2.5,
+        "inverted gate and pulse should round-trip")
+
+    local s4 = Setup.new()
+    s4:fromData({
+        enemySpawns = {
+            { archetype = "walk_ranged", tx = 8, ty = 2,
+              patrol = { tx1 = 7, ty1 = 2, tx2 = 9, ty2 = 2, aggro = 140, aggroCooldown = 2, requiresLOS = true } },
+        },
+        tileLayout = { "####", "#..#", "#..#", "####" },
+    })
+    local sp = s4:toData()
+    expect(sp.enemySpawns[1].patrol.requiresLOS == true, "patrol requiresLOS should round-trip")
 end)
 
 test("levers and pressure plates drive channels; gates open and sync solids", function()
@@ -595,6 +643,61 @@ test("levers and pressure plates drive channels; gates open and sync solids", fu
     dummy.x = 700
     hazards:applyContacts({ dummy }, nil)
     expect(hazards.channelOn.B == false, "plate should turn channel B off when released")
+end)
+
+test("inverted gates start open, close when their channel activates, and reopen when off", function()
+    local w = makeWorld({ enemyLimit = 1 })
+    local gateX, gateY = 300, 360
+    local hazards = Hazards.new({
+        { kind = "gate", x = gateX, y = gateY, w = 64, h = 32, channel = "A", invert = true },
+        { kind = "lever", x = 120, y = 360, w = 28, h = 36, channel = "A" },
+    })
+    hazards:syncSolids(w.tilemap)
+    expect(Collision.overlapsSolid(w.tilemap, gateX, gateY, 8, 8) == false,
+        "inverted gate should start open / non-solid")
+
+    local actor = { alive = true, x = 120, y = 360, halfW = 8, halfH = 8 }
+    hazards:interact(actor)
+    expect(hazards.channelOn.A == true, "lever should activate channel A")
+    hazards:syncSolids(w.tilemap)
+    expect(Collision.overlapsSolid(w.tilemap, gateX, gateY, 8, 8),
+        "inverted gate should become solid when channel A is active")
+    hazards:interact(actor)
+    hazards:syncSolids(w.tilemap)
+    expect(Collision.overlapsSolid(w.tilemap, gateX, gateY, 8, 8) == false,
+        "inverted gate should reopen when channel A turns off")
+end)
+
+test("pulse levers hold a channel for a timed window; pulse plates linger after release", function()
+    local w = makeWorld({ enemyLimit = 1 })
+    local hazards = Hazards.new({
+        { kind = "gate", x = 300, y = 360, w = 64, h = 32, channel = "A" },
+        { kind = "lever", x = 120, y = 360, w = 28, h = 36, channel = "A", pulse = 1.0 },
+        { kind = "gate", x = 600, y = 360, w = 64, h = 32, channel = "B" },
+        { kind = "plate", x = 500, y = 360, w = 64, h = 12, channel = "B", pulse = 0.8 },
+    })
+    hazards:syncSolids(w.tilemap)
+    local actor = { alive = true, x = 120, y = 360, halfW = 8, halfH = 8 }
+    hazards:interact(actor)
+    expect(hazards.channelOn.A == true, "pulse lever should activate its channel")
+    expect(hazards.latched.A ~= true, "pulse lever should not latch the channel")
+    hazards:update(0.5)
+    expect(hazards.channelOn.A == true, "pulse channel should still be on mid-window")
+    hazards:update(0.6)
+    expect(hazards.channelOn.A == false, "pulse channel should turn off after its window")
+    expect(Collision.overlapsSolid(w.tilemap, 300, 360, 8, 8),
+        "gate should re-close after the pulse expires")
+
+    actor.x = 500
+    hazards:applyContacts({ actor }, nil)
+    expect(hazards.channelOn.B == true, "pressed pulse plate should activate its channel")
+    actor.x = 900
+    hazards:applyContacts({ actor }, nil)
+    expect(hazards.channelOn.B == true, "pulse plate should linger briefly after release")
+    hazards:update(0.4)
+    expect(hazards.channelOn.B == true, "lingering pulse plate should remain on mid-window")
+    hazards:update(0.5)
+    expect(hazards.channelOn.B == false, "lingering pulse plate should turn off after its window")
 end)
 
 test("closed gates keep nav nodes out; opening restores them", function()
@@ -779,6 +882,49 @@ test("bark echo triggers echo sensors once and interrupts stealers", function()
     expect(enemy.ai.carrier == false, "non-carrier should not gain carrier flag from echo")
 end)
 
+test("sight-based patrol enemies need line of sight beyond their hearing radius", function()
+    local layout = {}
+    for r = 1, 12 do
+        local row = {}
+        for c = 1, 20 do
+            if r == 1 or r == 12 or c == 1 or c == 20 then
+                row[c] = "#"
+            elseif c == 10 then
+                row[c] = "#"
+            else
+                row[c] = "."
+            end
+        end
+        layout[r] = table.concat(row)
+    end
+    local tilemap = Tilemap.new({ layout = layout })
+    local def = Archetypes.get("walk_ranged")
+    local enemy = Actor.new(def, 220, 341, "enemy")
+    local player = Actor.new(Archetypes.get("walk_jump_ranged"), 380, 341, "player")
+    local patrol = {
+        x1 = 190, y1 = 320, x2 = 230, y2 = 360,
+        aggro = 300, aggroCooldown = 5, requiresLOS = true,
+    }
+    local ai = AI.new(enemy, NavGraph.new(tilemap, Platforms.new({})), patrol)
+    enemy.ai = ai
+    local combat = Combat.new()
+    for _ = 1, 12 do
+        ai.decisionTimer = 0
+        ai:update(1 / 60, player, { enemy }, tilemap, combat, nil, nil)
+    end
+    expect(not ai.engaged and ai.state == "PATROL",
+        "a wall should block distant sight-based aggro outside the hearing radius")
+
+    player.x = 60
+    player.y = 341
+    for _ = 1, 12 do
+        ai.decisionTimer = 0
+        ai:update(1 / 60, player, { enemy }, tilemap, combat, nil, nil)
+    end
+    expect(ai.engaged and ai.state ~= "PATROL",
+        "clear line of sight within aggro range should engage the sentry")
+end)
+
 test("keep-away nav scoring bends away from active threat zones", function()
     local w = makeWorld()
     local carrier = w.enemies[1]
@@ -802,6 +948,9 @@ test("built-in levels are winnable by an automated playthrough", function()
     local expectedLatched = {
         zoo_features = { "A" },       -- lever opens the first gate
         puzzle_bone_vault = { "A", "B" }, -- lever + bark echo sensor open both vault gates
+        puzzle_lockstep = { "A", "B" }, -- ratchet levers swap inverted/normal gates
+        puzzle_echo_relay = { "A", "B", "D" }, -- dual bark resonance + attack switch
+        escape_lockdown = { "A", "B", "C", "D" }, -- shutter levers seal pursuers behind
     }
     local failures = {}
     for _, entry in ipairs(entries) do

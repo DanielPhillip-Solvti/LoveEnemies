@@ -197,6 +197,7 @@ function Hazards.normalizeConfig(cfg, worldW, worldH)
             w = clamp(numberOr(cfg.w, 32), 8, 512),
             h = clamp(numberOr(cfg.h, 96), 8, 512),
             channel = normalizeChannel(cfg.channel, "A"),
+            invert = cfg.invert == true or cfg.mode == "inverted",
         }
     elseif cfg.kind == "lever" or cfg.kind == "plate" or cfg.kind == "echo_sensor" or cfg.kind == "attack_switch" then
         local dw, dh = 28, 36
@@ -214,6 +215,7 @@ function Hazards.normalizeConfig(cfg, worldW, worldH)
             w = clamp(numberOr(cfg.w, dw), 8, 256),
             h = clamp(numberOr(cfg.h, dh), 8, 256),
             channel = normalizeChannel(cfg.channel, "A"),
+            pulse = clamp(numberOr(cfg.pulse, 0), 0, 30),
         }
     elseif cfg.kind == "water" then
         local out = {
@@ -334,6 +336,7 @@ function Hazards:setConfigs(configs)
     end
     self.latched = {}
     self.plateAny = {}
+    self.pulseTimer = {}
     self.channelOn = {}
     self.lastActors = nil
     self.geometryChanged = false
@@ -372,15 +375,18 @@ function Hazards:refreshChannels()
     local prev = self.channelOn or {}
     local nextOn = {}
     for _, ch in ipairs(Hazards.CHANNELS) do
-        nextOn[ch] = (self.latched[ch] == true) or (self.plateAny[ch] == true)
+        nextOn[ch] = (self.latched[ch] == true)
+            or (self.plateAny[ch] == true)
+            or ((self.pulseTimer and self.pulseTimer[ch] or 0) > 0)
     end
     self.channelOn = nextOn
     for _, h in ipairs(self.list) do
         if h.kind == "gate" then
-            local desiredOpen = false
+            local active = false
             if h.channel ~= "" then
-                desiredOpen = nextOn[h.channel] == true
+                active = nextOn[h.channel] == true
             end
+            local desiredOpen = h.invert and (not active) or ((not h.invert) and active)
             if h.open and not desiredOpen and self:rectOverlapsActors(h, 1) then
                 -- Never crush an actor: refuse to close while someone is inside.
                 desiredOpen = true
@@ -394,7 +400,9 @@ function Hazards:refreshChannels()
     if prev ~= nextOn then
         for _, h in ipairs(self.list) do
             if h.kind == "lever" and h.channel ~= "" then
-                h.latchedVisual = self.latched[h.channel] == true
+                h.latchedVisual = self.latched[h.channel] == true or (self.pulseTimer and (self.pulseTimer[h.channel] or 0) > 0)
+            elseif (h.kind == "echo_sensor" or h.kind == "attack_switch") and h.channel ~= "" then
+                h.latchedVisual = self.latched[h.channel] == true or (self.pulseTimer and (self.pulseTimer[h.channel] or 0) > 0)
             end
         end
     end
@@ -405,6 +413,15 @@ function Hazards:toggleChannel(ch)
         return
     end
     self.latched[ch] = not self.latched[ch]
+    self:refreshChannels()
+end
+
+function Hazards:setChannelPulse(ch, seconds)
+    if not CHANNEL_LOOKUP[ch] or not seconds or seconds <= 0 then
+        return
+    end
+    self.pulseTimer = self.pulseTimer or {}
+    self.pulseTimer[ch] = math.max(self.pulseTimer[ch] or 0, seconds)
     self:refreshChannels()
 end
 
@@ -454,7 +471,11 @@ function Hazards:interact(actor)
     if not lever then
         return nil
     end
-    self:toggleChannel(lever.channel)
+    if (lever.pulse or 0) > 0 then
+        self:setChannelPulse(lever.channel, lever.pulse)
+    else
+        self:toggleChannel(lever.channel)
+    end
     lever.flash = 0.25
     return lever
 end
@@ -468,7 +489,12 @@ function Hazards:triggerEchoFront(cx, cy, radius, prevRadius)
             local d = math.sqrt(dx * dx + dy * dy)
             local crossed = (d <= radius) and (d > prevR or (d <= 0.001 and prevR <= 0.001))
             if crossed then
-                self.latched[h.channel] = not self.latched[h.channel]
+                if (h.pulse or 0) > 0 then
+                    self.pulseTimer = self.pulseTimer or {}
+                    self.pulseTimer[h.channel] = math.max(self.pulseTimer[h.channel] or 0, h.pulse)
+                else
+                    self.latched[h.channel] = not self.latched[h.channel]
+                end
                 h.cooldown = Hazards.ECHO_COOLDOWN
                 h.flash = 0.35
                 count = count + 1
@@ -513,10 +539,12 @@ end
 function Hazards:reset()
     self.latched = {}
     self.plateAny = {}
+    self.pulseTimer = {}
     self.channelOn = {}
     self.lastActors = nil
     for _, ch in ipairs(Hazards.CHANNELS) do
         self.channelOn[ch] = false
+        self.pulseTimer[ch] = 0
     end
     for _, h in ipairs(self.list) do
         h.cooldown = 0
@@ -661,7 +689,11 @@ function Hazards:applyAttackContacts(combat)
                 end
             end
             if hit then
-                self:toggleChannel(h.channel)
+                if (h.pulse or 0) > 0 then
+                    self:setChannelPulse(h.channel, h.pulse)
+                else
+                    self:toggleChannel(h.channel)
+                end
                 h.cooldown = Hazards.ATTACK_SWITCH_COOLDOWN
                 h.flash = 0.3
             end
@@ -690,6 +722,10 @@ function Hazards:applyContacts(actors, combat)
             h.pressed = pressed
             if pressed and h.channel ~= "" then
                 plateAny[h.channel] = true
+                if (h.pulse or 0) > 0 then
+                    self.pulseTimer = self.pulseTimer or {}
+                    self.pulseTimer[h.channel] = math.max(self.pulseTimer[h.channel] or 0, h.pulse)
+                end
             end
         end
     end
@@ -752,6 +788,20 @@ function Hazards:applyContacts(actors, combat)
 end
 
 function Hazards:update(dt)
+    local pulseExpired = false
+    for _, ch in ipairs(Hazards.CHANNELS) do
+        local t = (self.pulseTimer and self.pulseTimer[ch]) or 0
+        if t > 0 then
+            local nt = math.max(0, t - dt)
+            self.pulseTimer[ch] = nt
+            if nt <= 0 then
+                pulseExpired = true
+            end
+        end
+    end
+    if pulseExpired then
+        self:refreshChannels()
+    end
     for _, h in ipairs(self.list) do
         if h.cooldown and h.cooldown > 0 then
             h.cooldown = math.max(0, h.cooldown - dt)
@@ -833,11 +883,20 @@ function Hazards:toConfigs()
                 cfg.points = copyPoints(h.polygon)
             end
             out[i] = cfg
-        else
+        elseif h.kind == "gate" then
             out[i] = {
+                kind = "gate", x = h.x, y = h.y, w = h.w, h = h.h,
+                channel = h.channel, invert = h.invert == true,
+            }
+        else
+            local cfg = {
                 kind = h.kind, x = h.x, y = h.y, w = h.w, h = h.h,
                 channel = h.channel,
             }
+            if h.pulse and h.pulse > 0 then
+                cfg.pulse = h.pulse
+            end
+            out[i] = cfg
         end
     end
     return out
@@ -938,10 +997,11 @@ local function drawSpike(h, selfRef)
     drawChannelBadge(h, x0 + 8, y0 - 8, active)
 end
 
-local function drawGate(h, open, pulse)
+local function drawGate(h, open, pulse, active)
     local x0 = h.x - h.w * 0.5
     local y0 = h.y - h.h * 0.5
     local c = channelColor(h)
+    local horizontal = h.w > h.h * 1.5
 
     -- Frame posts always visible.
     love.graphics.setColor(0.16, 0.18, 0.24, 0.9)
@@ -950,9 +1010,16 @@ local function drawGate(h, open, pulse)
     if open then
         love.graphics.setColor(c[1], c[2], c[3], 0.28)
         love.graphics.setLineWidth(1)
-        for i = 1, 3 do
-            local yy = y0 + h.h * (i / 4)
-            love.graphics.line(x0 + 3, yy, x0 + h.w - 3, yy)
+        if horizontal then
+            for i = 1, 3 do
+                local xx = x0 + h.w * (i / 4)
+                love.graphics.line(xx, y0 + 3, xx, y0 + h.h - 3)
+            end
+        else
+            for i = 1, 3 do
+                local yy = y0 + h.h * (i / 4)
+                love.graphics.line(x0 + 3, yy, x0 + h.w - 3, yy)
+            end
         end
         love.graphics.setColor(c[1], c[2], c[3], 0.65)
         love.graphics.rectangle("line", x0 + 2, y0 + 2, h.w - 4, h.h - 4)
@@ -962,11 +1029,20 @@ local function drawGate(h, open, pulse)
         love.graphics.setColor(c[1], c[2], c[3], 0.95)
         love.graphics.setLineWidth(2)
         love.graphics.rectangle("line", x0 + 1, y0 + 1, h.w - 2, h.h - 2)
-        local bars = math.max(2, math.floor(h.h / 14))
-        for i = 1, bars - 1 do
-            local yy = y0 + h.h * (i / bars)
-            love.graphics.setColor(c[1], c[2], c[3], 0.55)
-            love.graphics.line(x0 + 4, yy, x0 + h.w - 4, yy)
+        if horizontal then
+            local planks = math.max(2, math.floor(h.w / 18))
+            for i = 1, planks - 1 do
+                local xx = x0 + h.w * (i / planks)
+                love.graphics.setColor(c[1], c[2], c[3], 0.55)
+                love.graphics.line(xx, y0 + 4, xx, y0 + h.h - 4)
+            end
+        else
+            local bars = math.max(2, math.floor(h.h / 14))
+            for i = 1, bars - 1 do
+                local yy = y0 + h.h * (i / bars)
+                love.graphics.setColor(c[1], c[2], c[3], 0.55)
+                love.graphics.line(x0 + 4, yy, x0 + h.w - 4, yy)
+            end
         end
         if pulse and pulse > 0 then
             love.graphics.setColor(1, 1, 1, pulse)
@@ -975,7 +1051,7 @@ local function drawGate(h, open, pulse)
         end
         love.graphics.setLineWidth(1)
     end
-    drawChannelBadge(h, x0 + 4, y0 - 9, not open)
+    drawChannelBadge(h, x0 + 4, y0 - 9, active == true)
 end
 
 local function drawLever(h)
@@ -1088,7 +1164,7 @@ function Hazards:draw()
         elseif h.kind == "spike" then
             drawSpike(h, self)
         elseif h.kind == "gate" then
-            drawGate(h, h.open == true, h.flash)
+            drawGate(h, h.open == true, h.flash, self:getChannelActive(h))
         elseif h.kind == "lever" then
             drawLever(h)
         elseif h.kind == "plate" then

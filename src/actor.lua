@@ -8,6 +8,10 @@ Actor.GRAVITY = 1150
 
 local nextActorId = 1
 
+function Actor.resetIds()
+    nextActorId = 1
+end
+
 local function approach(current, target, maxDelta)
     if current < target then
         return math.min(current + maxDelta, target)

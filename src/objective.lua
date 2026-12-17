@@ -32,6 +32,7 @@ function Objective.new(opts)
     local self = setmetatable({}, Objective)
     self.enabled = opts.enabled ~= false
     self.carrierIndex = opts.carrierIndex or 1
+    self.startWithPlayer = opts.startWithPlayer == true
     self.doghouseTile = opts.doghouse or opts.doghouseTile or nil
 
     self.state = "disabled" -- "disabled", "carried", "loose", "delivered"
@@ -99,6 +100,14 @@ function Objective:bind(player, enemies, tilemap, platforms, navgraph)
     }
 
     if not self.enabled then
+        return
+    end
+
+    if self.startWithPlayer then
+        if self.player and self.player.alive then
+            self.spawnPos = self:findSafeSpawn(self.player.x, self.player.y)
+            self:attachHolder(self.player)
+        end
         return
     end
 

@@ -109,15 +109,45 @@ end
 
 local function blockedByGate(sim)
     for _, h in ipairs(sim.hazards.list) do
-        if h.kind == "gate" and not h.open and h.channel and h.channel ~= ""
-           and sim.hazards.channelOn[h.channel] ~= true then
-            return true
+        if h.kind == "gate" and h.channel and h.channel ~= "" then
+            local on = sim.hazards.channelOn[h.channel] == true
+            if h.invert then
+                -- Closed inverted gate: channel must be switched off.
+                if not h.open then
+                    return true
+                end
+                -- Retracted inverted bridge: activating the channel extends it.
+                if h.open and not on then
+                    return true
+                end
+            elseif not h.open and not on then
+                return true
+            end
         end
     end
     return false
 end
 
-local function findDeviceTarget(sim)
+local function gateAheadOf(h, p, targetX, targetY)
+    if not targetX then
+        return true
+    end
+    local dxT = targetX - p.x
+    local dyT = (targetY or p.y) - p.y
+    if math.abs(dxT) >= math.abs(dyT) then
+        if math.abs(dxT) < 24 then
+            return true
+        end
+        return (h.x - p.x) * dxT >= -16
+    else
+        if math.abs(dyT) < 24 then
+            return true
+        end
+        return (h.y - p.y) * dyT >= -16
+    end
+end
+
+local function findDeviceTarget(sim, targetX, targetY)
     local nav = sim.navgraph
     local p = sim.player
     local mv = movementIdOf(p)
@@ -125,39 +155,66 @@ local function findDeviceTarget(sim)
     if not start then
         return nil
     end
-    local needed = {}
+    local neededOn = {}
+    local neededOff = {}
+    local anyClosedAhead = false
     for _, h in ipairs(sim.hazards.list) do
-        if h.kind == "gate" and not h.open and h.channel and h.channel ~= "" then
-            needed[h.channel] = true
+        if h.kind == "gate" and h.channel and h.channel ~= "" and not h.open
+           and gateAheadOf(h, p, targetX, targetY) then
+            anyClosedAhead = true
+            if h.invert then
+                neededOff[h.channel] = true
+            else
+                neededOn[h.channel] = true
+            end
+        end
+    end
+    if not anyClosedAhead then
+        -- A retracted inverted gate/bridge may be why navigation failed.
+        for _, h in ipairs(sim.hazards.list) do
+            if h.kind == "gate" and h.channel and h.channel ~= ""
+               and h.invert and h.open and gateAheadOf(h, p, targetX, targetY) then
+                neededOn[h.channel] = true
+            end
         end
     end
     local best = nil
     for _, h in ipairs(sim.hazards.list) do
         local kindOk = h.kind == "lever" or h.kind == "echo_sensor" or h.kind == "attack_switch"
-        if kindOk and h.channel and h.channel ~= "" and needed[h.channel]
-           and sim.hazards.channelOn[h.channel] ~= true then
-            local maxReach = 70
-            if h.kind == "echo_sensor" then
-                maxReach = 200
-            elseif h.kind == "attack_switch" then
-                maxReach = 430
-            end
-            local node, path = nav:findBestApproachNode(start.id, h.x, h.y, mv)
-            if node and path and dist(node.x, node.y, h.x, h.y) <= maxReach then
-                local valid = true
-                if h.kind == "attack_switch" then
-                    valid = Collision.hasLineOfSight(sim.tilemap, node.x, node.y, h.x, h.y)
+            or (h.kind == "plate" and (h.pulse or 0) > 0)
+        if kindOk and h.channel and h.channel ~= "" then
+            local isOn = sim.hazards.channelOn[h.channel] == true
+            local needOn = neededOn[h.channel] and not isOn
+            local needOff = neededOff[h.channel] and isOn
+            local canToggleOff = (h.kind == "lever" or h.kind == "echo_sensor" or h.kind == "attack_switch")
+                and (h.pulse or 0) <= 0
+            if needOn or (needOff and canToggleOff) then
+                local maxReach = 70
+                if h.kind == "echo_sensor" then
+                    maxReach = 200
+                elseif h.kind == "attack_switch" then
+                    maxReach = 430
+                elseif h.kind == "plate" then
+                    maxReach = 90
                 end
-                if valid then
-                    local score = dist(p.x, p.y, node.x, node.y)
-                    if not best or score < best.score then
-                        best = {
-                            device = h,
-                            node = node,
-                            path = path,
-                            score = score,
-                            maxReach = maxReach,
-                        }
+                local node, path = nav:findBestApproachNode(start.id, h.x, h.y, mv)
+                if node and path and dist(node.x, node.y, h.x, h.y) <= maxReach then
+                    local valid = true
+                    if h.kind == "attack_switch" then
+                        valid = Collision.hasLineOfSight(sim.tilemap, node.x, node.y, h.x, h.y)
+                    end
+                    if valid then
+                        local score = dist(p.x, p.y, node.x, node.y)
+                        if not best or score < best.score then
+                            best = {
+                                device = h,
+                                node = node,
+                                path = path,
+                                score = score,
+                                maxReach = maxReach,
+                                desiredOn = needOn and true or false,
+                            }
+                        end
                     end
                 end
             end
@@ -214,7 +271,9 @@ function Bot:chooseAim(sim, mission)
     end
     if self.device and not self.deviceDone then
         local d = self.device
-        if d.kind == "attack_switch" and sim.hazards.channelOn[d.channel] ~= true then
+        local isOn = sim.hazards.channelOn[d.channel] == true
+        local want = d.desiredOn ~= false
+        if d.kind == "attack_switch" and isOn ~= want then
             return d.x, d.y, true
         end
     end
@@ -355,12 +414,16 @@ function Bot:update(dt)
         self.path = nil
         self.deviceDone = false
     end
-    if self.device and sim.hazards.channelOn[self.device.channel] == true then
-        self.device = nil
-        self.deviceNode = nil
-        self.devicePath = nil
-        self.path = nil
-        self.gateCheckTimer = 0
+    if self.device then
+        local isOn = sim.hazards.channelOn[self.device.channel] == true
+        local want = self.device.desiredOn ~= false
+        if isOn == want then
+            self.device = nil
+            self.deviceNode = nil
+            self.devicePath = nil
+            self.path = nil
+            self.gateCheckTimer = 0
+        end
     end
 
     if not self.device and not mission.airborne then
@@ -369,11 +432,13 @@ function Bot:update(dt)
             self.gateCheckTimer = 0.25
             local _, _, ok, directReachable = playerPathTo(sim, mission.x, mission.y, mission.maxGoalDist)
             if not ok and not directReachable and blockedByGate(sim) then
-                local pick = findDeviceTarget(sim)
+                local pick = findDeviceTarget(sim, mission.x, mission.y)
                 if pick then
-                    self.log[#self.log + 1] = string.format("%.2fs pick %s ch=%s at %.0f,%.0f node %.0f,%.0f",
+                    pick.device.desiredOn = pick.desiredOn
+                    self.log[#self.log + 1] = string.format("%.2fs pick %s ch=%s at %.0f,%.0f node %.0f,%.0f want=%s",
                         sim.elapsed, pick.device.kind, tostring(pick.device.channel),
-                        pick.device.x, pick.device.y, pick.node.x, pick.node.y)
+                        pick.device.x, pick.device.y, pick.node.x, pick.node.y,
+                        pick.desiredOn and "on" or "off")
                     self.device = pick.device
                     self.deviceNode = pick.node
                     self.devicePath = pick.path
@@ -526,13 +591,13 @@ function Bot:update(dt)
     -- knockback) is on a different level, follow navgraph waypoints up/down
     -- platforms instead of only ground-running.
     local usePathMode = false
-    if combatMode ~= "clear" then
+    if combatMode ~= "clear" and mission.kind ~= "device" then
         if self.pathMode and self.pathModeKind ~= mission.kind then
             self.pathMode = false
         end
         if self.pathMode then
             local targetAbove = mission.y and mission.y < p.y - 35
-            local farX = mission.x and math.abs(mission.x - p.x) > 420
+            local farX = mission.x and math.abs(mission.x - p.x) > 900
             if not targetAbove or farX or dist(p.x, p.y, mission.x, mission.y) < 36 then
                 self.pathMode = false
             end
@@ -540,8 +605,10 @@ function Bot:update(dt)
         local canShootFromHere = (mission.kind == "attackCarrier" and focus == mission.actor)
             and focus and dist(p.x, p.y, focus.x, focus.y) <= 700
             and Collision.hasLineOfSight(sim.tilemap, p.x, p.y, focus.x, focus.y)
+        local highAbove = mission.y and mission.y < p.y - 140
+        local horizLimit = highAbove and 900 or 320
         if not self.pathMode and not canShootFromHere and mission.y and mission.y < p.y - 70
-           and math.abs((mission.x or p.x) - p.x) < 320 then
+           and math.abs((mission.x or p.x) - p.x) < horizLimit then
             self.pathMode = true
             self.pathModeKind = mission.kind
             self.pathModeTimer = 0
@@ -677,15 +744,17 @@ function Bot:update(dt)
     if self.device then
         local dev = self.device
         local dDev = dist(p.x, p.y, dev.x, dev.y)
+        local isOn = sim.hazards.channelOn[dev.channel] == true
+        local want = dev.desiredOn ~= false
         if dev.kind == "lever" then
             local lever = sim.hazards:findNearbyLever(p)
-            if lever and lever.channel == dev.channel and sim.hazards.channelOn[dev.channel] ~= true then
+            if lever and lever.channel == dev.channel and isOn ~= want then
                 intent.interact = true
             elseif dDev < 72 then
                 intent.moveX = sign(dev.x - p.x)
             end
         elseif dev.kind == "echo_sensor" then
-            if sim.hazards.channelOn[dev.channel] ~= true then
+            if isOn ~= want then
                 if self.barkReleaseWait > 0 then
                     self.barkReleaseWait = self.barkReleaseWait - dt
                     intent.moveX = 0
@@ -702,12 +771,19 @@ function Bot:update(dt)
                 end
             end
         elseif dev.kind == "attack_switch" then
-            if sim.hazards.channelOn[dev.channel] ~= true then
+            if isOn ~= want then
                 local hasLOS = Collision.hasLineOfSight(sim.tilemap, p.x, p.y, dev.x, dev.y)
                 if hasLOS and dDev <= 470 then
                     intent.aimX = dev.x
                     intent.aimY = dev.y
-                    if p.attackCooldown <= 0 then
+                    local inFlight = false
+                    for _, proj in ipairs(sim.combat.projectiles) do
+                        if proj.alive and proj.team == p.team then
+                            inFlight = true
+                            break
+                        end
+                    end
+                    if p.attackCooldown <= 0 and not inFlight then
                         intent.attackPressed = true
                     end
                 end

@@ -16,6 +16,7 @@ Sim.__index = Sim
 
 function Sim.new(data, opts)
     opts = opts or {}
+    Actor.resetIds()
     local self = setmetatable({}, Sim)
     local setup = Setup.new()
     if data then
@@ -61,6 +62,7 @@ function Sim.new(data, opts)
             y2 = ty2 * ts,
             aggro = pcfg.aggro or 340,
             aggroCooldown = pcfg.aggroCooldown or 5.0,
+            requiresLOS = pcfg.requiresLOS == true,
         }
         enemy.ai = AI.new(enemy, self.navgraph, patrol)
         self.actors[#self.actors + 1] = enemy
@@ -71,6 +73,7 @@ function Sim.new(data, opts)
     self.objective = Objective.new({
         enabled = opts.enabled ~= nil and opts.enabled or objCfg.enabled,
         carrierIndex = opts.carrierIndex or objCfg.carrierIndex,
+        startWithPlayer = opts.startWithPlayer ~= nil and opts.startWithPlayer or objCfg.startWithPlayer,
         doghouse = opts.doghouse or objCfg.doghouse,
     })
     self.objective:bind(self.player, self.enemies, self.tilemap, self.platforms, self.navgraph)
