@@ -610,6 +610,170 @@ local function findRemotePress(sim, targetX, targetY)
     return best
 end
 
+-- Catapult press: the plate holding a closed gate is somewhere a ringer
+-- cannot walk to (a walled cup on a shelf), but a bounce pad lies between the
+-- ringer and the plate. A ringer walking straight at an unreachable toy
+-- crosses the pad, is launched, and steers toward the toy in midair. Predict
+-- that launch with the ringer's own air control; if it lands on the plate,
+-- arm the pad (via a reachable latching trigger) and toss the toy onto the
+-- plate. A walk-only ringer that lands in a cup is trapped on the plate.
+local function findCatapultPress(sim, targetX, targetY)
+    local lure = sim.lure
+    if not (lure and lure:isEnabled() and (lure.usesLeft > 0 or lure.active or lure.flying)) then
+        return nil
+    end
+    local p = sim.player
+    local nav = sim.navgraph
+    local carrier = sim.objective and sim.objective.carrier or nil
+    local noticeR = lure.config.noticeRadius * 0.9
+    local pmv = movementIdOf(p)
+    local pStart = nav:findNearestNode(p.x, p.y, pmv, true)
+    local pDist = pStart and nav:computeDistancesFrom(pStart.id, pmv) or nil
+    for _, gate in ipairs(sim.hazards.list) do
+        if gate.kind == "gate" and not gate.invert and not gate.open and gate.channel and gate.channel ~= ""
+           and gateAheadOf(gate, p, targetX, targetY) then
+            for _, plate in ipairs(sim.hazards.list) do
+                if plate.kind == "plate" and plate.channel == gate.channel
+                   and (plate.pulse or 0) < plateRunTime(sim, plate, gate) * 1.15 then
+                    local toyX, toyY = plate.x, plate.y - 14
+                    for _, e in ipairs(sim.enemies) do
+                        local mv = movementIdOf(e)
+                        if e.alive and not e.captured and e ~= carrier and mv ~= "fly"
+                           and dist(e.x, e.y, toyX, toyY) <= noticeR then
+                            local eStart = nav:findNearestNode(e.x, e.y, mv, true)
+                            for _, pad in ipairs(sim.hazards.list) do
+                                local dir = (plate.x >= pad.x) and 1 or -1
+                                if pad.kind == "bounce" and eStart and (e.x - pad.x) * dir < -pad.w * 0.5 then
+                                    local padNode = nav:findNearestNode(pad.x, pad.y - 16, mv, true)
+                                    local walkable = padNode and dist(padNode.x, padNode.y, pad.x, pad.y) <= pad.w
+                                        and nav:findPath(eStart.id, padNode.id, mv) ~= nil
+                                    local trigger = nil
+                                    local armed = pad.channel == "" or sim.hazards.channelOn[pad.channel] == true
+                                    if not armed and pDist then
+                                        trigger = findTriggerInArea(sim, pad.channel, pDist)
+                                    end
+                                    if walkable and (armed or trigger) then
+                                        local angle = (pad.channel ~= "" and pad.redirectAngle) or pad.angle or 270
+                                        local launchY = pad.y - pad.h * 0.5 - e.halfH
+                                        local land = predictBounceLanding(sim, pad, pad.x, launchY, dir, e, mv, angle)
+                                        if land and math.abs(land.x - plate.x) <= plate.w * 0.5 + 8
+                                           and math.abs(land.y - (plate.y - plate.h * 0.5 - e.halfH)) <= 24 then
+                                            return {
+                                                kind = "catapult", gate = gate, plate = plate, ringer = e,
+                                                pad = pad, trigger = trigger and trigger.hazard or nil,
+                                                triggerNode = trigger and trigger.node or nil,
+                                                toyX = toyX, toyY = toyY, land = land,
+                                            }
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- Catapult trap: toss the toy so `enemy`, walking straight at it, crosses an
+-- armed bounce pad and is launched somewhere (predicted with its own air
+-- control) from which it cannot walk back to (homeX, homeY), e.g. a walled cup.
+-- Returns { thief, x, y, trap = pad } or nil.
+local function findCatapultTrap(sim, enemy, homeX, homeY, relaxed)
+    local lure = sim.lure
+    if not (lure and lure:isEnabled() and (relaxed and lure.usesLeft > 0 or lure:canThrow())) then
+        return nil
+    end
+    local p = sim.player
+    local nav = sim.navgraph
+    local mv = movementIdOf(enemy)
+    if mv == "fly" then
+        return nil
+    end
+    local eStart = nav:findNearestNode(enemy.x, enemy.y, mv, true)
+    local homeNode = nav:findNearestNode(homeX, homeY, mv, true)
+    if not eStart or not homeNode then
+        return nil
+    end
+    for _, pad in ipairs(sim.hazards.list) do
+        if pad.kind == "bounce" and (pad.channel == "" or sim.hazards.channelOn[pad.channel] == true)
+           and math.abs(enemy.x - pad.x) > pad.w * 0.5 + 8 then
+            local dir = (enemy.x <= pad.x) and 1 or -1
+            local padNode = nav:findNearestNode(pad.x, pad.y - 16, mv, true)
+            if padNode and dist(padNode.x, padNode.y, pad.x, pad.y) <= pad.w
+               and nav:findPath(eStart.id, padNode.id, mv) then
+                local angle = (pad.channel ~= "" and (pad.curAngle or pad.redirectAngle)) or pad.angle or 270
+                local land = predictBounceLanding(sim, pad, pad.x, pad.y - pad.h * 0.5 - enemy.halfH,
+                    dir, enemy, mv, angle)
+                if land and (land.x - pad.x) * dir > 0 and not nav:findPath(land.id, homeNode.id, mv)
+                   and (relaxed or (dist(enemy.x, enemy.y, land.x, land.y) <= lure.config.noticeRadius * 0.9
+                   and dist(p.x, p.y, land.x, land.y) <= lure.config.range * 0.95)) then
+                    return { thief = enemy, x = land.x, y = land.y - 8, trap = pad }
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- Thief distraction: when the bone is loose and a sturdy enemy (which
+-- shooting cannot clear) will beat the player to it, toss the lure away
+-- from the bone, beyond the thief. A bone-stealing enemy is not a carrier, so
+-- it investigates the toy and ignores the bone until the toy expires.
+local function findThiefDecoy(sim)
+    local lure = sim.lure
+    local obj = sim.objective
+    if not (lure and lure:isEnabled() and lure:canThrow() and not lure.active)
+       or obj.state ~= "loose" or not obj.bone then
+        return nil
+    end
+    local p = sim.player
+    local b = obj.bone
+    local pd = dist(p.x, p.y, b.x, b.y)
+    local thief, td = nil, math.huge
+    for _, e in ipairs(sim.enemies) do
+        if e.alive and not e.captured and e.guard and not (e.ai and e.ai.carrier)
+           and e.ai and e.ai.state ~= "INVESTIGATE" then
+            local d = dist(e.x, e.y, b.x, b.y)
+            if d < 300 and d < pd * 1.1 + 40 and d < td then
+                thief, td = e, d
+            end
+        end
+    end
+    if not thief then
+        return nil
+    end
+    -- Best: a catapult trap that removes the thief for good.
+    local trap = findCatapultTrap(sim, thief, b.x, b.y)
+    if trap then
+        return trap
+    end
+    if lure.usesLeft < 2 and lure:isEnabled() then
+        -- Last toy: keep it for a trap rather than a temporary distraction.
+        for _, pad in ipairs(sim.hazards.list) do
+            if pad.kind == "bounce" then
+                return nil
+            end
+        end
+    end
+    local reach = math.min(lure.config.noticeRadius * 0.8, lure.config.range * 0.9 - dist(p.x, p.y, thief.x, thief.y))
+    if reach < 120 then
+        return nil
+    end
+    local tm = sim.tilemap
+    for _, side in ipairs({ (thief.x >= b.x) and 1 or -1, (thief.x >= b.x) and -1 or 1 }) do
+        local tx = thief.x + side * reach
+        local ty = thief.y
+        if tx > 40 and tx < tm.width - 40 and math.abs(tx - b.x) > 220
+           and Collision.hasLineOfSight(tm, thief.x, thief.y - 8, tx, ty - 8) then
+            return { thief = thief, x = tx, y = ty }
+        end
+    end
+    return nil
+end
+
 -- Pursuer trap: a net on a channel that drives no gate or plate (a pure
 -- holding net) plus a lever that latches it. Threats are sturdy, mobile
 -- (non-anchored) guards: shooting cannot remove them, so the bot arms the
@@ -849,6 +1013,18 @@ local function actorOverlapsHazard(actor, h, pad)
        and (actor.y - actor.halfH) < (h.y + h.h * 0.5 + pad)
 end
 
+-- Can `actor` walk (with its own movement) to near (x, y) on the navgraph?
+local function actorCanReach(sim, actor, x, y, maxGoalDist)
+    local nav = sim.navgraph
+    local mv = movementIdOf(actor)
+    local start = nav:findNearestNode(actor.x, actor.y, mv, mv ~= "fly")
+    local goal = nav:findNearestNode(x, y, mv, mv ~= "fly")
+    if not start or not goal or dist(goal.x, goal.y, x, y) > (maxGoalDist or 48) then
+        return false
+    end
+    return nav:findPath(start.id, goal.id, mv) ~= nil
+end
+
 local function findStrategy(sim)
     local obj = sim.objective
     local carrier = obj and obj.carrier or nil
@@ -880,7 +1056,9 @@ local function findStrategy(sim)
                             end
                         end
                     end
-                    if guard then
+                    -- Only a plate the guard can walk onto; an unreachable one
+                    -- (e.g. a caged cup) needs a catapult instead.
+                    if guard and actorCanReach(sim, guard, plate.x, plate.y - 8, plate.w * 0.5 + 16) then
                         return { kind = "plateCatch", gate = gate, plate = plate, net = net, guard = guard }
                     end
                 end
@@ -1289,6 +1467,76 @@ function Bot:runRemotePress(dt, intent, task)
     return intent
 end
 
+-- Execute a catapult press: arm the pad, toss the toy onto the plate, then
+-- wait at the gate (clear of the ringer's run-up) for the plate to be held.
+function Bot:runCatapult(dt, intent, task)
+    local sim = self.sim
+    local p = sim.player
+    local hz = sim.hazards
+    local lure = sim.lure
+    local pad, trig = task.pad, task.trigger
+    self.lastMissionKind = "catapult"
+    self.lastFocus = task.ringer
+    intent.attackPressed = false
+    intent.barkHeld = false
+    local armed = pad.channel == "" or hz.channelOn[pad.channel] == true
+    if not armed and trig then
+        local d = dist(p.x, p.y, trig.x, trig.y)
+        if trig.kind == "lever" then
+            if hz:findNearbyLever(p) == trig then
+                intent.moveX = 0
+                intent.interact = true
+                if not self.catapultArmLogged then
+                    self.catapultArmLogged = true
+                    self.log[#self.log + 1] = string.format("%.2fs catapult: arm pad ch=%s lever %.0f,%.0f",
+                        sim.elapsed, tostring(pad.channel), trig.x, trig.y)
+                end
+            else
+                self:walkStraight(intent, trig.x, dt, pad.x)
+            end
+        elseif trig.kind == "echo_sensor" then
+            if d > 170 then
+                self:walkStraight(intent, trig.x, dt, pad.x)
+            elseif sim.bark:getCharge() >= 0.96 then
+                intent.barkHeld = false
+            else
+                intent.moveX = 0
+                intent.barkHeld = true
+            end
+        elseif trig.kind == "attack_switch" then
+            intent.aimX, intent.aimY = trig.x, trig.y
+            if Collision.hasLineOfSight(sim.tilemap, p.x, p.y, trig.x, trig.y) and d <= 460 then
+                intent.moveX = 0
+                intent.attackPressed = p.attackCooldown <= 0
+            else
+                self:walkStraight(intent, trig.x, dt, pad.x)
+            end
+        end
+        return intent
+    end
+    self.catapultArmLogged = false
+    local throwing = lure.flying or (lure.active and dist(lure.targetX, lure.targetY, task.toyX, task.toyY) < 24)
+    if not throwing and lure:canThrow() and dist(p.x, p.y, task.toyX, task.toyY) <= lure.config.range * 0.95 then
+        intent.moveX = 0
+        intent.aimX, intent.aimY = task.toyX, task.toyY
+        intent.lurePressed = true
+        self.log[#self.log + 1] = string.format("%.2fs catapult: toy %.0f,%.0f via pad %.0f,%.0f ringer %.0f,%.0f -> lands %.0f,%.0f",
+            sim.elapsed, task.toyX, task.toyY, pad.x, pad.y, task.ringer.x, task.ringer.y, task.land.x, task.land.y)
+        return intent
+    end
+    -- Wait by the gate, out of the run-up between ringer and pad.
+    local gate = task.gate
+    local side = (p.x >= gate.x) and 1 or -1
+    local waitX = gate.x + side * (gate.w * 0.5 + 40)
+    local ringer = task.ringer
+    local lo, hi = math.min(ringer.x, pad.x) - 40, math.max(ringer.x, pad.x) + 40
+    if p.x > lo and p.x < hi then
+        waitX = gate.x - side * 0 + side * (gate.w * 0.5 + 40)
+    end
+    self:walkStraight(intent, waitX, dt, pad.x)
+    return intent
+end
+
 -- Bait-then-arm: the trap net covers a route plate. Wait at the lever with
 -- the net off, toss the lure onto the plate, and pull the lever the moment a
 -- threat stands on the plate so it is held there (keeping the gate open)
@@ -1423,6 +1671,7 @@ function Bot:runNetTrap(dt, intent, task)
 end
 
 function Bot:clearBouncePlan()
+    self.bounceOnSide = nil
     self.bouncePlan = nil
     self.bounceStep = nil
     self.bouncePhase = nil
@@ -1486,8 +1735,10 @@ function Bot:runBouncePlan(dt, mission)
 
     if self.bouncePhase == "toPad" then
         local pad = step.pad
+        -- A real launch is fast; a hop over the pad to reach the launch side is not.
         if not p.onGround and p.y <= step.launchY + 6
-           and math.abs(p.x - pad.x) <= pad.w * 0.5 + p.halfW + 24 then
+           and math.abs(p.x - pad.x) <= pad.w * 0.5 + p.halfW + 24
+           and (p.vy or 0) < -(pad.strength or 900) * 0.4 then
             self.bouncePhase = "air"
             self.bounceAirFrames = 0
         elseif not p.onGround and p.vy > 120 and p.y > step.launchY + 40 then
@@ -1499,8 +1750,14 @@ function Bot:runBouncePlan(dt, mission)
     end
 
     if self.bouncePhase == "air" then
+        self.bounceOnSide = nil
         self.bounceAirFrames = (self.bounceAirFrames or 0) + 1
         intent.moveX = step.steerDir or 0
+        -- Jump-capable actors fall faster while rising unless jump is held;
+        -- the landing prediction assumes full height, so hold it.
+        if (p.vy or 0) < 0 then
+            intent.jumpHeld = true
+        end
         if p.onGround and math.abs(p.vy or 0) < 60 and self.bounceAirFrames > 4 then
             local landingY = step.landing.y + 1
             if math.abs(p.y - landingY) > 80 then
@@ -1590,6 +1847,32 @@ function Bot:runBouncePlan(dt, mission)
            and pad.curAngle and pad.redirectAngle
            and math.abs(((pad.curAngle - pad.redirectAngle + 180) % 360) - 180) > 12 then
             intent.moveX = 0
+            return intent
+        end
+        -- The landing prediction assumes a launch from the planned side's
+        -- edge; arriving from the other side launches far off the predicted
+        -- arc. Get to the launch side first, hopping over the pad.
+        local side = step.side or 0
+        local wrongSide = side ~= 0 and (p.x - pad.x) * side < pad.w * 0.5
+        if not self.bounceOnSide and side ~= 0 then
+            -- Commit only once standing at the planned launch edge.
+            if p.onGround and not wrongSide and math.abs(p.x - step.launchX) <= 20 then
+                self.bounceOnSide = true
+            end
+        end
+        if (wrongSide or not p.onGround) and not self.bounceOnSide and side ~= 0 then
+            self:walkStraight(intent, step.launchX + side * 12, dt)
+            local nearPad = math.abs(p.x - pad.x) < pad.w * 0.5 + p.halfW + 34
+            if nearPad and p.onGround and (p.x - pad.x) * side < 0 then
+                intent.jumpPressed = true
+                intent.jumpHeld = true
+            elseif not p.onGround and p.vy < 0 then
+                intent.jumpHeld = true
+            end
+            return intent
+        end
+        if side ~= 0 and not self.bounceOnSide then
+            self:walkStraight(intent, step.launchX, dt)
             return intent
         end
         self:walkStraight(intent, pad.x, dt)
@@ -1724,6 +2007,96 @@ function Bot:decide(dt)
         return intent
     end
 
+    -- Chaser kite: a sturdy, mobile enemy is chasing and a catapult trap
+    -- exists for it. Lead it across the pad (standing on the landing side,
+    -- hopping armed pads) and toss the toy at the trap's landing once the
+    -- chaser is within notice, so its launch steers into the trap.
+    self.kiteCheckTimer = (self.kiteCheckTimer or 0) - dt
+    if self.kiteCheckTimer <= 0 then
+        self.kiteCheckTimer = 0.25
+        self.kiteTask = nil
+        local lure = sim.lure
+        if lure and lure:isEnabled() and lure.usesLeft > 0 and not lure.active and not lure.flying then
+            for _, e in ipairs(sim.enemies) do
+                if e.alive and not e.captured and e.guard and not (e.ai and e.ai.anchored)
+                   and not (e.ai and e.ai.carrier) and e.ai
+                   and (e.ai.state == "CHASE" or e.ai.state == "VANTAGE")
+                   and dist(p.x, p.y, e.x, e.y) <= 600 then
+                    local trap = findCatapultTrap(sim, e, p.x, p.y, true)
+                    if trap then
+                        self.kiteTask = { enemy = e, trap = trap }
+                        break
+                    end
+                end
+            end
+        end
+    end
+    if self.kiteTask and self.kiteTask.enemy.alive and not self.kiteTask.enemy.captured then
+        local e = self.kiteTask.enemy
+        local pad = self.kiteTask.trap.trap
+        local strict = findCatapultTrap(sim, e, p.x, p.y)
+        self.lastMissionKind = "chaserKite"
+        self.lastFocus = e
+        if strict then
+            intent.aimX, intent.aimY = strict.x, strict.y
+            intent.lurePressed = true
+            self.kiteTask = nil
+            self.log[#self.log + 1] = string.format("%.2fs chaser kite: toy %.0f,%.0f via pad %.0f,%.0f for %.0f,%.0f",
+                sim.elapsed, strict.x, strict.y, pad.x, pad.y, e.x, e.y)
+            return intent
+        end
+        local side = (e.x >= pad.x) and 1 or -1
+        local standX = pad.x - side * (pad.w * 0.5 + 90)
+        local dir = sign(standX - p.x)
+        if math.abs(standX - p.x) > 12 then
+            self:walkStraight(intent, standX, dt)
+            if p.onGround and hazardAhead(sim, p, dir) then
+                intent.jumpPressed = true
+                intent.jumpHeld = true
+            elseif not p.onGround and (p.vy or 0) < 0 then
+                intent.jumpHeld = true
+            end
+        else
+            intent.moveX = 0
+        end
+        return intent
+    end
+
+    if mission.kind == "deliver" and sim.lure and sim.lure:isEnabled() and sim.lure:canThrow()
+       and not sim.lure.active then
+        for _, e in ipairs(sim.enemies) do
+            if e.alive and not e.captured and e.guard and not (e.ai and e.ai.anchored)
+               and e.ai and e.ai.state ~= "INVESTIGATE" and dist(p.x, p.y, e.x, e.y) <= 450 then
+                local trap = findCatapultTrap(sim, e, p.x, p.y)
+                if trap then
+                    intent.moveX = sign(mission.x - p.x)
+                    intent.aimX, intent.aimY = trap.x, trap.y
+                    intent.lurePressed = true
+                    self.lastMissionKind = "chaserTrap"
+                    self.lastFocus = e
+                    self.log[#self.log + 1] = string.format("%.2fs chaser catapult trap: toy %.0f,%.0f via pad %.0f,%.0f for %.0f,%.0f",
+                        sim.elapsed, trap.x, trap.y, trap.trap.x, trap.trap.y, e.x, e.y)
+                    return intent
+                end
+            end
+        end
+    end
+
+    if mission.kind == "pickup" then
+        local decoy = findThiefDecoy(sim)
+        if decoy then
+            intent.moveX = sign(mission.x - p.x)
+            intent.aimX, intent.aimY = decoy.x, decoy.y
+            intent.lurePressed = true
+            self.lastMissionKind = "thiefDecoy"
+            self.lastFocus = decoy.thief
+            self.log[#self.log + 1] = string.format("%.2fs thief %s: toy %.0f,%.0f pulls thief %.0f,%.0f off bone %.0f,%.0f",
+                sim.elapsed, decoy.trap and "catapult trap" or "decoy", decoy.x, decoy.y,
+                decoy.thief.x, decoy.thief.y, mission.x, mission.y)
+            return intent
+        end
+    end
+
     -- Remote plate press: lure a nearby enemy onto a plate whose gate the
     -- player could not reach in time after pressing it themselves.
     if not mission.airborne then
@@ -1732,6 +2105,7 @@ function Bot:decide(dt)
             self.remoteCheckTimer = 0.25
             self.remoteTask = nil
             local rp = findRemotePress(sim, mission.x, mission.y)
+                or findCatapultPress(sim, mission.x, mission.y)
             if rp then
                 local _, _, ok, directReachable = playerPathTo(sim, mission.x, mission.y, mission.maxGoalDist)
                 if not ok and not directReachable then
@@ -1742,6 +2116,9 @@ function Bot:decide(dt)
         local rp = self.remoteTask
         if rp and not rp.gate.open and rp.ringer.alive and not rp.ringer.captured then
             self.device = nil
+            if rp.kind == "catapult" then
+                return self:runCatapult(dt, intent, rp)
+            end
             return self:runRemotePress(dt, intent, rp)
         end
     end

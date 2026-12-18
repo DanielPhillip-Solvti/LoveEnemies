@@ -1419,6 +1419,43 @@ test("night watch: arming first nets watchmen off the plate; bait-then-arm holds
     expect(sim.hazards.channelOn.A == true and gate.open, "a watchman netted on the plate holds the door open")
 end)
 
+test("catapult heist: only an armed spring launches the guard into the caged cup", function()
+    local raw = Levels.builtinData("strategy_catapult_heist")
+    expect(type(raw) == "table", "strategy_catapult_heist built-in missing")
+    local function setup()
+        love.math.setRandomSeed(12345)
+        local sim = Sim.new(raw)
+        local plate, gate, guard
+        for _, h in ipairs(sim.hazards.list) do
+            if h.kind == "plate" then plate = h elseif h.kind == "gate" then gate = h end
+        end
+        for _, e in ipairs(sim.enemies) do
+            if e.ai.anchored then guard = e end
+        end
+        sim.player.x = 700
+        return sim, plate, gate, guard
+    end
+    local function tossAndWait(sim, plate)
+        sim:step(1 / 60, { moveX = 0, moveY = 0, lurePressed = true, aimX = plate.x, aimY = plate.y - 14 })
+        for _ = 1, 300 do
+            sim:step(1 / 60, { moveX = 0, moveY = 0 })
+        end
+    end
+
+    -- Spring unarmed: the guard walks toward the toy but cannot reach the cup.
+    local sim, plate, gate, guard = setup()
+    tossAndWait(sim, plate)
+    expect(guard.y > 500, "without the spring the guard should stay on the ground")
+    expect(not guard.captured and not gate.open, "the vault door should stay shut")
+
+    -- Spring armed: the same toss catapults the guard into the cup cage.
+    sim, plate, gate, guard = setup()
+    sim.hazards:toggleChannel("B")
+    tossAndWait(sim, plate)
+    expect(guard.captured == true, "the catapulted guard should be caught by the cup net")
+    expect(plate.pressed == true and gate.open == true, "the caged guard should hold the vault door open")
+end)
+
 test("built-in levels are winnable by an automated playthrough", function()
     local entries = Levels.builtinEntries()
     expect(#entries >= 6, "expected all built-in levels")
@@ -1434,6 +1471,7 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_echo_snare = { "B" }, -- bark ring latches the echo sensor that arms the net
         traversal_spring_circuit = { "A", "B", "C" }, -- all three spring levers must be latched
         strategy_night_watch = { "B" }, -- vault lever arms the watchmen's net
+        strategy_catapult_heist = { "B" }, -- lever arms the catapult spring
     }
     local expectedActive = {
         strategy_bait_and_weight = { "A" },
@@ -1444,6 +1482,7 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_echo_snare = { "A" }, -- captured guard weighs plate A
         strategy_doorbell = { "A" }, -- relay-lured guard rings pulse plate A from afar
         strategy_night_watch = { "A" }, -- doorbell in; a watchman netted on the inner plate holds it open
+        strategy_catapult_heist = { "A" }, -- catapulted guard trapped on the cup plate
     }
     local expectedCaptures = {
         strategy_bait_and_weight = 1,
@@ -1453,12 +1492,14 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_bone_bait = 1,
         strategy_echo_snare = 1,
         strategy_night_watch = 2, -- both sturdy watchmen netted
+        strategy_catapult_heist = 2, -- the cup cage holds the ringer and a catapulted pursuer/thief
     }
     -- Minimum squeak-toy throws: decoys and remote plate presses.
     local expectedLureUses = {
         escape_forked_yard = 1, -- decoy throw to peel the ground guard away
         strategy_doorbell = 4, -- two-hop lure relay onto the plate to get in, and again to get out
         strategy_night_watch = 3, -- relay in, then bait the netted plate before arming (4 toys: no relay out)
+        strategy_catapult_heist = 2, -- catapult the ringer into the cage, then the vault pursuer
     }
     local failures = {}
     for _, entry in ipairs(entries) do
