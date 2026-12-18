@@ -52,12 +52,13 @@ Design the central challenge first: name the required player sequence and/or ene
 Run the headless suite:
 
 ```sh
-/Applications/love.app/Contents/MacOS/love tests
+/Applications/love.app/Contents/MacOS/love tests   # macOS
+love tests                                         # Linux / LÖVE on PATH
 ```
 
 The new playthrough case must fail (timeout, defeat, low health, falling short of a traversal/timing requirement, or missing required channels/captures). If the bot already wins, do not proceed by weakening it: make the level's intended challenge harder or genuinely new until the bot fails for the intended reason.
 
-Then debug the failure with tracing. Add a temporary trace invocation or use `Playtest.run(entry.data, { trace = "<id>", maxTime = 60, seed = 12345 })` from the test/harness to print once-per-second state, mission, focus, and device. Identify the specific capability gap: the bot may lack a combat/puzzle tactic, but it may just as well be unable to execute a tricky traversal, jump timing, platform sequence, stealth route, or precise device timing. Within the test, temporary prints are fine, but remove debug noise before committing.
+Then debug the failure with `./scripts/trace_level.sh <id>` (add `--every 30` for finer steps, `--max 20` to cut it short). It prints per-second player/mission/device/channel/gate/lure state, every enemy's AI state, events, and the bot's decision log, with no repo edits. Fall back to `Playtest.run(entry.data, { trace = "<id>", ... })` only if you need the test harness itself. Identify the specific capability gap: the bot may lack a combat/puzzle tactic, but it may just as well be unable to execute a tricky traversal, jump timing, platform sequence, stealth route, or precise device timing. Within the test, temporary prints are fine, but remove debug noise before committing.
 
 Record the failure reason in the workflow notes (not necessarily in code). This is the baseline that the next step must overcome.
 
@@ -98,7 +99,7 @@ Useful verification commands:
 ./scripts/run_playthroughs.sh
 ```
 
-Tune with `Playtest.run(entry.data, { trace = "<label>", maxTime = 60, seed = 12345 })`, and inspect the `PLAY ... WON t=... hp=...` summary. Keep playthroughs deterministic and remove temporary trace/debug output before finishing.
+Tune with `./scripts/trace_level.sh <id>` (or `Playtest.run(entry.data, { trace = "<label>", maxTime = 60, seed = 12345 })`), and inspect the `PLAY ... WON t=... hp=...` summary. Keep playthroughs deterministic and remove temporary trace/debug output before finishing.
 
 ### Step 6: Document and commit/push
 
@@ -114,6 +115,13 @@ git push
 ```
 
 If the branch has an upstream, push normally; if not, push to the current branch's appropriate remote or report the blocker to the user. Do not force-push, amend existing commits unless asked, or push secrets.
+
+## Lessons from previous runs
+
+- **A win is not the intended win.** The first passing run often takes a shortcut, e.g. one lure throw held a gate open for the whole round trip. Encode the intended verb in the playthrough expectations (required channels, captures, minimum lure throws via `expectedLureUses` in `tests/main.lua`), and add a small focused test asserting the obvious bypasses fail (see the Doorbell "cannot be pressed solo or rung with a single direct toss" test).
+- **Fix shortcuts in the level, not the bot.** Lengthen distances, shorten windows (lure lifetime, plate `pulse`), move posts out of notice/aggro range.
+- **Read enemy states in the trace.** Most bot bugs show up as an enemy state the bot didn't expect: a ringer `RETURN`ing during a toy's flight, a guard stopping ~30px short of a toy, an enemy still walking when the bot assumed it had arrived. Check the `e#(x,y STATE)` columns before changing heuristics.
+- **Log bot decisions.** Append to `bot.log` when the bot commits to a plan step (device pick, lure hop) with the relevant positions; `trace_level.sh` prints it.
 
 ## Rules
 
