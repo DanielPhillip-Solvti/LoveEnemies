@@ -1325,6 +1325,86 @@ test("doorbell plate cannot be pressed solo or rung with a single direct toss", 
     expect(sim.hazards.channelOn[plate.channel] ~= true, "a direct toss should not ring the plate")
 end)
 
+test("netted enemies cannot pick up a loose bone", function()
+    local data = flatLevelData(30, {
+        { archetype = "walk_melee", tx = 24, ty = 13, stats = { maxHp = 60, moveSpeed = 150, damage = 8, cooldown = 1 } },
+        { archetype = "walk_melee", tx = 12, ty = 13, guard = true,
+          stats = { maxHp = 900, moveSpeed = 150, damage = 8, cooldown = 1 } },
+    }, {
+        { kind = "net", x = 368, y = 380, w = 96, h = 80, channel = "B" },
+    }, { carrierIndex = 1 })
+    local sim = Sim.new(data)
+    local guard = sim.enemies[2]
+    guard.x, guard.y = 368, 404
+    sim.hazards:toggleChannel("B")
+    sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    expect(guard.captured == true, "guard should be held by the armed net")
+    Combat.applyDamage(sim.enemies[1], 5, 0, 0, 0)
+    sim.objective:setLoose(guard.x, guard.y, 0, 0)
+    for _ = 1, 120 do
+        sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    end
+    expect(sim.objective.holder ~= guard, "a captured guard must not grab the bone")
+end)
+
+test("night watch: arming first nets watchmen off the plate; bait-then-arm holds the door", function()
+    local raw = Levels.builtinData("strategy_night_watch")
+    expect(type(raw) == "table", "strategy_night_watch built-in missing")
+    local function setup()
+        local sim = Sim.new(raw)
+        local plate, gate
+        for _, h in ipairs(sim.hazards.list) do
+            if h.kind == "plate" and h.channel == "A" and h.x > 900 then plate = h end
+            if h.kind == "gate" then gate = h end
+        end
+        -- Start just inside the vault door, by the net lever.
+        sim.player.x, sim.player.y = 1000, 469
+        return sim, plate, gate
+    end
+    local function watchmen(sim)
+        local list = {}
+        for _, e in ipairs(sim.enemies) do
+            if e.guard and not e.ai.anchored then list[#list + 1] = e end
+        end
+        return list
+    end
+
+    -- Wrong order: arm the net, then bait the plate.
+    local sim, plate, gate = setup()
+    sim:step(1 / 60, { moveX = 0, moveY = 0, interact = true })
+    expect(sim.hazards.channelOn.B == true, "lever should arm net B")
+    sim:step(1 / 60, { moveX = 0, moveY = 0, lurePressed = true, aimX = plate.x, aimY = plate.y - 4 })
+    for _ = 1, 240 do
+        sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    end
+    local caught = 0
+    for _, e in ipairs(watchmen(sim)) do
+        if e.captured then caught = caught + 1 end
+    end
+    expect(caught >= 1, "an armed net should catch watchmen walking to the toy")
+    expect(sim.hazards.channelOn.A ~= true and not gate.open,
+        "watchmen netted at the rim must not hold the vault door open")
+
+    -- Right order: bait the plate with the net off, arm once one stands on it.
+    sim, plate, gate = setup()
+    sim:step(1 / 60, { moveX = 0, moveY = 0, lurePressed = true, aimX = plate.x, aimY = plate.y - 4 })
+    local armed = false
+    for _ = 1, 300 do
+        local intent = { moveX = 0, moveY = 0 }
+        if not armed then
+            for _, e in ipairs(watchmen(sim)) do
+                if e.x + e.halfW > plate.x - plate.w * 0.5 and e.x - e.halfW < plate.x + plate.w * 0.5 then
+                    intent.interact = true
+                    armed = true
+                end
+            end
+        end
+        sim:step(1 / 60, intent)
+    end
+    expect(armed and sim.hazards.channelOn.B == true, "net should be armed after a watchman reaches the plate")
+    expect(sim.hazards.channelOn.A == true and gate.open, "a watchman netted on the plate holds the door open")
+end)
+
 test("built-in levels are winnable by an automated playthrough", function()
     local entries = Levels.builtinEntries()
     expect(#entries >= 6, "expected all built-in levels")
@@ -1339,6 +1419,7 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_bone_bait = { "B" }, -- lever arms the two-channel catch net
         strategy_echo_snare = { "B" }, -- bark ring latches the echo sensor that arms the net
         traversal_spring_circuit = { "A", "B", "C" }, -- all three spring levers must be latched
+        strategy_night_watch = { "B" }, -- vault lever arms the watchmen's net
     }
     local expectedActive = {
         strategy_bait_and_weight = { "A" },
@@ -1348,6 +1429,7 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_bone_bait = { "A" }, -- captured guard weighs plate A
         strategy_echo_snare = { "A" }, -- captured guard weighs plate A
         strategy_doorbell = { "A" }, -- relay-lured guard rings pulse plate A from afar
+        strategy_night_watch = { "A" }, -- doorbell in; a watchman netted on the inner plate holds it open
     }
     local expectedCaptures = {
         strategy_bait_and_weight = 1,
@@ -1356,11 +1438,13 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_fetch_and_run = 2,
         strategy_bone_bait = 1,
         strategy_echo_snare = 1,
+        strategy_night_watch = 2, -- both sturdy watchmen netted
     }
     -- Minimum squeak-toy throws: decoys and remote plate presses.
     local expectedLureUses = {
         escape_forked_yard = 1, -- decoy throw to peel the ground guard away
         strategy_doorbell = 4, -- two-hop lure relay onto the plate to get in, and again to get out
+        strategy_night_watch = 3, -- relay in, then bait the netted plate before arming (4 toys: no relay out)
     }
     local failures = {}
     for _, entry in ipairs(entries) do

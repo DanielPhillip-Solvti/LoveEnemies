@@ -610,6 +610,73 @@ local function findRemotePress(sim, targetX, targetY)
     return best
 end
 
+-- Pursuer trap: a net on a channel that drives no gate or plate (a pure
+-- holding net) plus a lever that latches it. Threats are sturdy, mobile
+-- (non-anchored) guards: shooting cannot remove them, so the bot arms the
+-- net and makes them cross it. Only offered while the player can actually
+-- walk to the lever and net (same navgraph region).
+local function channelDrivesRoute(sim, ch)
+    for _, h in ipairs(sim.hazards.list) do
+        if h.channel == ch and (h.kind == "gate" or h.kind == "plate") then
+            return true
+        end
+    end
+    return false
+end
+
+local function findNetTrap(sim)
+    local hz = sim.hazards
+    local p = sim.player
+    local best = nil
+    for _, net in ipairs(hz.list) do
+        if net.kind == "net" and net.channel and net.channel ~= ""
+           and not channelDrivesRoute(sim, net.channel) then
+            local lever = nil
+            for _, h in ipairs(hz.list) do
+                if h.kind == "lever" and h.channel == net.channel and (h.pulse or 0) <= 0 then
+                    lever = h
+                    break
+                end
+            end
+            local threats = {}
+            for _, e in ipairs(sim.enemies) do
+                if e.alive and not e.captured and e.guard and not (e.ai and e.ai.anchored)
+                   and dist(e.x, e.y, net.x, net.y) <= 1100 then
+                    threats[#threats + 1] = e
+                end
+            end
+            local armed = hz.channelOn[net.channel] == true
+            -- A route plate (one driving a gate) under the net: a threat caught
+            -- standing on it holds that gate open, so bait first, arm second.
+            local routePlate = nil
+            for _, h in ipairs(hz.list) do
+                if h.kind == "plate" and h.channel ~= "" and h.channel ~= net.channel
+                   and math.abs(h.x - net.x) * 2 < (h.w + net.w) and math.abs(h.y - net.y) * 2 < (h.h + net.h) then
+                    for _, g in ipairs(hz.list) do
+                        if g.kind == "gate" and g.channel == h.channel then
+                            routePlate = h
+                            break
+                        end
+                    end
+                end
+                if routePlate then break end
+            end
+            if #threats > 0 and (armed or lever) then
+                local _, _, netOk = playerPathTo(sim, net.x, net.y, net.w * 0.5 + 60)
+                local leverOk = armed or select(3, playerPathTo(sim, lever.x, lever.y, 70))
+                if netOk and leverOk then
+                    local score = dist(p.x, p.y, net.x, net.y)
+                    if not best or score < best.score then
+                        best = { kind = "netTrap", net = net, lever = lever, threats = threats, score = score,
+                                 plate = routePlate }
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
 function Bot:computeTarget()
     local sim = self.sim
     local obj = sim.objective
@@ -1222,6 +1289,138 @@ function Bot:runRemotePress(dt, intent, task)
     return intent
 end
 
+-- Bait-then-arm: the trap net covers a route plate. Wait at the lever with
+-- the net off, toss the lure onto the plate, and pull the lever the moment a
+-- threat stands on the plate so it is held there (keeping the gate open)
+-- instead of being caught at the net's rim.
+function Bot:runPlateFirstTrap(dt, intent, task)
+    local sim = self.sim
+    local p = sim.player
+    local hz = sim.hazards
+    local net, lever, plate = task.net, task.lever, task.plate
+    local lure = sim.lure
+    local threat, td = nil, math.huge
+    local onPlate = false
+    for _, e in ipairs(task.threats) do
+        local d = dist(e.x, e.y, plate.x, plate.y)
+        if d < td then
+            threat, td = e, d
+        end
+        if actorOverlapsHazard(e, plate, 2) then
+            onPlate = true
+        end
+    end
+    self.lastFocus = threat
+    local nearLever = hz:findNearbyLever(p) == lever
+    if onPlate then
+        if nearLever then
+            intent.moveX = 0
+            if not self.trapLeverPulled then
+                intent.interact = true
+                self.trapLeverPulled = true
+                self.log[#self.log + 1] = string.format("%.2fs net trap: threat on plate %.0f,%.0f, arm ch=%s",
+                    sim.elapsed, plate.x, plate.y, tostring(net.channel))
+            end
+        else
+            self:walkStraight(intent, lever.x, dt)
+        end
+        return intent
+    end
+    self.trapLeverPulled = false
+    local noticeR = (lure and lure:isEnabled()) and lure.config.noticeRadius * RELAY_NOTICE_FRACTION or 0
+    local baiting = lure and (lure.flying or lure.active)
+        and dist(lure.targetX, lure.targetY, plate.x, plate.y) < plate.w
+    if not baiting and lure and lure:canThrow() and td <= noticeR
+       and dist(p.x, p.y, plate.x, plate.y) <= lure.config.range * 0.95 then
+        intent.aimX = plate.x
+        intent.aimY = plate.y - 4
+        intent.lurePressed = true
+        self.log[#self.log + 1] = string.format("%.2fs net trap: bait plate %.0f,%.0f (net off) threat %.0f,%.0f",
+            sim.elapsed, plate.x, plate.y, threat.x, threat.y)
+    end
+    local engaged = threat.ai and (threat.ai.state == "CHASE" or threat.ai.state == "VANTAGE"
+        or threat.ai.state == "INVESTIGATE" or threat.ai.engaged)
+    if not baiting and not engaged and td > noticeR then
+        self:walkStraight(intent, threat.x, dt)
+        return intent
+    end
+    if nearLever then
+        intent.moveX = 0
+    else
+        self:walkStraight(intent, lever.x, dt)
+    end
+    return intent
+end
+
+-- Execute a pursuer trap: latch the net's lever, wake idle threats by
+-- stepping into their aggro range, then hold a stand point just past the net
+-- on the side away from the threats so their chase path crosses it, and drop
+-- the lure inside the net when a threat is close enough to notice it.
+function Bot:runNetTrap(dt, intent, task)
+    local sim = self.sim
+    local p = sim.player
+    local hz = sim.hazards
+    local net, lever = task.net, task.lever
+    local lure = sim.lure
+    self.lastMissionKind = "netTrap"
+    intent.attackPressed = false
+    intent.barkHeld = false
+    if task.plate and hz.channelOn[net.channel] ~= true and lever then
+        return self:runPlateFirstTrap(dt, intent, task)
+    end
+    if hz.channelOn[net.channel] ~= true then
+        self.lastFocus = nil
+        local near = hz:findNearbyLever(p)
+        if near == lever then
+            intent.moveX = 0
+            if not self.trapLeverPulled then
+                intent.interact = true
+                self.trapLeverPulled = true
+                self.log[#self.log + 1] = string.format("%.2fs net trap: arm ch=%s lever %.0f,%.0f",
+                    sim.elapsed, tostring(net.channel), lever.x, lever.y)
+            end
+        else
+            self.trapLeverPulled = false
+            self:walkStraight(intent, lever.x, dt)
+        end
+        return intent
+    end
+    self.trapLeverPulled = false
+    -- Nearest threat drives the plan; stand on the far side of the net.
+    local threat, td = nil, math.huge
+    local sumX = 0
+    for _, e in ipairs(task.threats) do
+        sumX = sumX + e.x
+        local d = dist(p.x, p.y, e.x, e.y)
+        if d < td then
+            threat, td = e, d
+        end
+    end
+    self.lastFocus = threat
+    local meanX = sumX / #task.threats
+    local side = (meanX >= net.x) and -1 or 1
+    local standX = net.x + side * (net.w * 0.5 + 90)
+    local engaged = threat.ai and (threat.ai.state == "CHASE" or threat.ai.state == "VANTAGE"
+        or threat.ai.state == "INVESTIGATE" or threat.ai.engaged)
+    local noticeR = lure and lure:isEnabled() and lure.config.noticeRadius * RELAY_NOTICE_FRACTION or 0
+    if lure and lure:isEnabled() and lure:canThrow() and not lure.active
+       and dist(threat.x, threat.y, net.x, net.y) <= noticeR
+       and dist(p.x, p.y, net.x, net.y) <= lure.config.range * 0.95 then
+        intent.aimX = net.x
+        intent.aimY = net.y + net.h * 0.5 - 10
+        intent.lurePressed = true
+        self.log[#self.log + 1] = string.format("%.2fs net trap: bait net %.0f,%.0f threat %.0f,%.0f",
+            sim.elapsed, net.x, net.y, threat.x, threat.y)
+    end
+    if not engaged and not (lure and lure.active) and dist(threat.x, threat.y, net.x, net.y) > noticeR then
+        -- Wake it: walk toward it (past the net) until it gives chase.
+        self:walkStraight(intent, threat.x, dt)
+        return intent
+    end
+    self:walkStraight(intent, standX, dt)
+    return intent
+end
+
 function Bot:clearBouncePlan()
     self.bouncePlan = nil
     self.bounceStep = nil
@@ -1448,7 +1647,7 @@ function Bot:updateBounceControl(dt, mission)
     return nil
 end
 
-function Bot:update(dt)
+function Bot:decide(dt)
     local sim = self.sim
     local p = sim.player
     local intent = {
@@ -1504,6 +1703,15 @@ function Bot:update(dt)
     end
     if strategy then
         return self:runStrategy(dt, intent, strategy)
+    end
+
+    self.trapCheckTimer = (self.trapCheckTimer or 0) - dt
+    if self.trapCheckTimer <= 0 then
+        self.trapCheckTimer = 0.25
+        self.netTrap = findNetTrap(sim)
+    end
+    if self.netTrap then
+        return self:runNetTrap(dt, intent, self.netTrap)
     end
 
     local obj = sim.objective
@@ -1584,6 +1792,7 @@ function Bot:update(dt)
     if self.device then
         mission = { kind = "device", x = self.device.x, y = self.device.y }
     end
+    self.hopGoalX = mission.x
 
     if self.bouncePlan and (not mission or mission.kind == "device"
        or (self.bounceMissionKind and mission.kind ~= self.bounceMissionKind)) then
@@ -1994,6 +2203,54 @@ function Bot:update(dt)
     self.lastMissionKind = mission.kind
     self.lastFocus = focus
     return intent
+end
+
+-- Captured enemies are immovable bodies; walking into one (or a stack of
+-- them in a net) blocks the player like a wall. Hop over them whatever the
+-- current plan is, using the air jump to clear a stack.
+function Bot:hopCapturedActors(intent)
+    local sim = self.sim
+    local p = sim.player
+    if not intent or (intent.moveX or 0) == 0 then
+        return intent
+    end
+    local dir = intent.moveX > 0 and 1 or -1
+    local goalX = self.hopGoalX
+    local topY = nil
+    for _, e in ipairs(sim.enemies) do
+        -- Only hop when the goal lies beyond the captured body, not at it
+        -- (e.g. a bone resting against a netted guard).
+        if e.alive and e.captured and (not goalX or (goalX - e.x) * dir > 24) then
+            local ahead = (e.x - p.x) * dir
+            local reach = p.halfW + e.halfW + 26
+            if ahead > 0 and ahead < reach and e.y > p.y - 120 and e.y < p.y + 20 then
+                local top = e.y - e.halfH
+                if not topY or top < topY then
+                    topY = top
+                end
+            end
+        end
+    end
+    if not topY then
+        return intent
+    end
+    local feet = p.y + p.halfH
+    if p.onGround or (p.coyoteTimer or 0) > 0 then
+        intent.jumpPressed = true
+        intent.jumpHeld = true
+    elseif feet > topY - 4 then
+        intent.jumpHeld = true
+        if p.vy > -40 and (p.airJumpsLeft or 0) > 0 then
+            intent.jumpPressed = true
+        end
+    end
+    return intent
+end
+
+function Bot:update(dt)
+    self.hopGoalX = nil
+    local intent = self:decide(dt)
+    return self:hopCapturedActors(intent)
 end
 
 function Autoplayer.new(sim)
