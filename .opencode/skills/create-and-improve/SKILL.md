@@ -123,6 +123,7 @@ If the branch has an upstream, push normally; if not, push to the current branch
 - **Read enemy states in the trace.** Most bot bugs show up as an enemy state the bot didn't expect: a ringer `RETURN`ing during a toy's flight, a guard stopping ~30px short of a toy, an enemy still walking when the bot assumed it had arrived. Check the `e#(x,y STATE)` columns before changing heuristics.
 - **Generic bot changes move other levels.** A movement post-pass (e.g. hopping captured enemies) shifts trajectories everywhere, and a shifted trajectory can expose latent engine bugs (a netted enemy picking up a bone). When an unrelated level regresses, trace it before reverting: fix real engine bugs with a focused test (check the test fails without the fix), and make the bot change goal-aware rather than level-aware.
 - **Budget resources to make ordering matter.** Limiting lure uses so the wrong order can't be paid for afterwards turns a sequencing idea into a real lock; leave exactly enough slack for one recovery.
+- **Seed every sim-driven unit test.** LÖVE seeds `love.math` from the clock, so a focused test that builds a `Sim` without `love.math.setRandomSeed(...)` is flaky (patrols and AI choices vary). Run the suite several times before committing, and check the test command's exit code, not just grepped output.
 - **Log bot decisions.** Append to `bot.log` when the bot commits to a plan step (device pick, lure hop) with the relevant positions; `trace_level.sh` prints it.
 
 ## Rules

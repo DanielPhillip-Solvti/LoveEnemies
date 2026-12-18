@@ -1283,6 +1283,7 @@ test("doorbell plate cannot be pressed solo or rung with a single direct toss", 
     local raw = Levels.builtinData("strategy_doorbell")
     expect(type(raw) == "table", "strategy_doorbell built-in missing")
     local plate, gate
+    love.math.setRandomSeed(12345)
     local sim = Sim.new(raw)
     for _, h in ipairs(sim.hazards.list) do
         if h.kind == "plate" then plate = h elseif h.kind == "gate" then gate = h end
@@ -1309,6 +1310,7 @@ test("doorbell plate cannot be pressed solo or rung with a single direct toss", 
     expect(not reached, "the pulse window must be too short to run from the plate through the gate")
 
     -- Single toss straight onto the plate: the posted guard is out of notice.
+    love.math.setRandomSeed(12345)
     sim = Sim.new(raw)
     local guard
     for _, e in ipairs(sim.enemies) do
@@ -1351,6 +1353,7 @@ test("night watch: arming first nets watchmen off the plate; bait-then-arm holds
     local raw = Levels.builtinData("strategy_night_watch")
     expect(type(raw) == "table", "strategy_night_watch built-in missing")
     local function setup()
+        love.math.setRandomSeed(12345)
         local sim = Sim.new(raw)
         local plate, gate
         for _, h in ipairs(sim.hazards.list) do
@@ -1368,12 +1371,27 @@ test("night watch: arming first nets watchmen off the plate; bait-then-arm holds
         end
         return list
     end
+    -- Patrols wander: wait until a watchman is close enough to notice a toy
+    -- on the plate before tossing it.
+    local function tossWhenNoticed(sim, plate)
+        local notice = sim.lure.config.noticeRadius * 0.85
+        for _ = 1, 600 do
+            for _, e in ipairs(watchmen(sim)) do
+                if math.abs(e.x - plate.x) <= notice then
+                    sim:step(1 / 60, { moveX = 0, moveY = 0, lurePressed = true, aimX = plate.x, aimY = plate.y - 4 })
+                    return true
+                end
+            end
+            sim:step(1 / 60, { moveX = 0, moveY = 0 })
+        end
+        return false
+    end
 
     -- Wrong order: arm the net, then bait the plate.
     local sim, plate, gate = setup()
     sim:step(1 / 60, { moveX = 0, moveY = 0, interact = true })
     expect(sim.hazards.channelOn.B == true, "lever should arm net B")
-    sim:step(1 / 60, { moveX = 0, moveY = 0, lurePressed = true, aimX = plate.x, aimY = plate.y - 4 })
+    expect(tossWhenNoticed(sim, plate), "a watchman should patrol within notice of the plate")
     for _ = 1, 240 do
         sim:step(1 / 60, { moveX = 0, moveY = 0 })
     end
@@ -1387,17 +1405,13 @@ test("night watch: arming first nets watchmen off the plate; bait-then-arm holds
 
     -- Right order: bait the plate with the net off, arm once one stands on it.
     sim, plate, gate = setup()
-    sim:step(1 / 60, { moveX = 0, moveY = 0, lurePressed = true, aimX = plate.x, aimY = plate.y - 4 })
+    expect(tossWhenNoticed(sim, plate), "a watchman should patrol within notice of the plate")
     local armed = false
     for _ = 1, 300 do
         local intent = { moveX = 0, moveY = 0 }
-        if not armed then
-            for _, e in ipairs(watchmen(sim)) do
-                if e.x + e.halfW > plate.x - plate.w * 0.5 and e.x - e.halfW < plate.x + plate.w * 0.5 then
-                    intent.interact = true
-                    armed = true
-                end
-            end
+        if not armed and plate.pressed then
+            intent.interact = true
+            armed = true
         end
         sim:step(1 / 60, intent)
     end

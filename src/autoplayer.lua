@@ -1306,7 +1306,8 @@ function Bot:runPlateFirstTrap(dt, intent, task)
         if d < td then
             threat, td = e, d
         end
-        if actorOverlapsHazard(e, plate, 2) then
+        -- Overlapping and actually weighing it (edge clips do not press).
+        if actorOverlapsHazard(e, plate, 2) and plate.pressed then
             onPlate = true
         end
     end
