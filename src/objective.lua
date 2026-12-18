@@ -403,7 +403,9 @@ function Objective:update(dt, actors, tilemap, platforms, hazards)
         elseif self.enemyPickupTimer <= 0 then
             local best, bestD = nil, math.huge
             for _, actor in ipairs(actors) do
-                if actor ~= p and actor.alive and actor.ai and actor.team == "enemy" and not actor.hasBone then
+                -- Netted enemies cannot grab a bone (capturing a carrier drops it).
+                if actor ~= p and actor.alive and actor.ai and actor.team == "enemy" and not actor.hasBone
+                   and not actor.captured then
                     if Collision.aabbOverlap(b.x, b.y, b.halfW + 8, b.halfH + 8, actor.x, actor.y, actor.halfW, actor.halfH) then
                         local dx = actor.x - b.x
                         local dy = actor.y - b.y

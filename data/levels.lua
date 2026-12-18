@@ -1248,5 +1248,224 @@ return {
                     }
                 }
             }
+        },
+    {
+            id = "strategy_doorbell",
+            name = "Strategy · Doorbell",
+            data = {
+                playerSpawn = {
+                    archetype = "walk_jump_ranged",
+                    tx = 18,
+                    ty = 13,
+                    stats = {
+                        maxHp = 220,
+                        moveSpeed = 270,
+                        damage = 22,
+                        cooldown = 0.42
+                    }
+                },
+                enemySpawns = {
+                    { archetype = "walk_melee", tx = 52, ty = 13, stats = { maxHp = 60, moveSpeed = 170, damage = 10, cooldown = 0.8 } },
+                    { archetype = "walk_melee", tx = 2, ty = 13, guard = true, anchored = true, stats = { maxHp = 900, moveSpeed = 190, damage = 12, cooldown = 0.8 }, patrol = { tx1 = 2, ty1 = 13, tx2 = 2, ty2 = 13, aggro = 160, aggroCooldown = 8 } },
+                    { archetype = "walk_ranged", tx = 38, ty = 9, stats = { maxHp = 60, moveSpeed = 150, damage = 8, cooldown = 1.0 } },
+                    { archetype = "walk_ranged", tx = 48, ty = 9, stats = { maxHp = 60, moveSpeed = 150, damage = 8, cooldown = 1.0 } },
+                },
+                tileLayout = {
+                    "########################################################",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#.....=====.....=====....#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "########################################################"
+                },
+                platforms = {},
+                hazards = {
+                    { kind = "plate", x = 430, y = 410, w = 64, h = 12, channel = "A", pulse = 0.8 },
+                    { kind = "gate", x = 976, y = 368, w = 32, h = 96, channel = "A" }
+                },
+                decor = {
+                    { kind = "hill", layer = "background", x = 200, y = 400, scale = 1.6, flip = false },
+                    { kind = "hill", layer = "background", x = 1100, y = 420, scale = 2.0, flip = false },
+                    { kind = "star", layer = "background", x = 520, y = 70, scale = 0.7, flip = false },
+                    { kind = "tree", layer = "midground", x = 560, y = 410, scale = 1.0, flip = false }
+                },
+                objective = {
+                    enabled = true,
+                    carrierIndex = 1,
+                    doghouse = {
+                        tx = 16,
+                        ty = 13
+                    }
+                },
+                lure = {
+                    enabled = true,
+                    uses = 6,
+                    cooldown = 0.8,
+                    lifetime = 3,
+                    range = 880,
+                    noticeRadius = 260,
+                    flightSpeed = 1600
+                }
+            }
+        },
+    {
+            id = "strategy_night_watch",
+            name = "Strategy · Night Watch",
+            data = {
+                playerSpawn = {
+                    archetype = "walk_jump_ranged",
+                    tx = 18,
+                    ty = 15,
+                    stats = {
+                        maxHp = 220,
+                        moveSpeed = 270,
+                        damage = 22,
+                        cooldown = 0.42
+                    }
+                },
+                enemySpawns = {
+                    { archetype = "walk_melee", tx = 61, ty = 15, stats = { maxHp = 60, moveSpeed = 170, damage = 10, cooldown = 0.8 } },
+                    { archetype = "walk_melee", tx = 2, ty = 15, guard = true, anchored = true, stats = { maxHp = 900, moveSpeed = 190, damage = 12, cooldown = 0.8 }, patrol = { tx1 = 2, ty1 = 15, tx2 = 2, ty2 = 15, aggro = 160, aggroCooldown = 8 } },
+                    { archetype = "walk_jump_melee", tx = 47, ty = 15, guard = true, stats = { maxHp = 900, moveSpeed = 265, damage = 14, cooldown = 0.75 }, patrol = { tx1 = 42, ty1 = 15, tx2 = 56, ty2 = 15, aggro = 340, aggroCooldown = 6 } },
+                    { archetype = "walk_jump_melee", tx = 53, ty = 15, guard = true, stats = { maxHp = 900, moveSpeed = 255, damage = 14, cooldown = 0.75 }, patrol = { tx1 = 42, ty1 = 15, tx2 = 56, ty2 = 15, aggro = 340, aggroCooldown = 6 } },
+                },
+                tileLayout = {
+                    "################################################################",
+                    "#...........................#..................................#",
+                    "#...........................#..................................#",
+                    "#...........................#..................................#",
+                    "#...........................#..................................#",
+                    "#...........................#..................................#",
+                    "#...........................#..................................#",
+                    "#...........................#..................................#",
+                    "#...........................#..................................#",
+                    "#...........................#..................................#",
+                    "#...........................#....=====................=====....#",
+                    "#...........................#..................................#",
+                    "#..............................................................#",
+                    "#..............................................................#",
+                    "#..............................................................#",
+                    "################################################################"
+                },
+                platforms = {},
+                hazards = {
+                    { kind = "plate", x = 430, y = 474, w = 64, h = 12, channel = "A", pulse = 0.8 },
+                    { kind = "gate", x = 912, y = 432, w = 32, h = 96, channel = "A" },
+                    { kind = "lever", x = 1000, y = 462, w = 28, h = 36, channel = "B" },
+                    { kind = "net", x = 1232, y = 448, w = 320, h = 64, channel = "B" },
+                    { kind = "plate", x = 1232, y = 474, w = 96, h = 12, channel = "A" }
+                },
+                decor = {
+                    { kind = "hill", layer = "background", x = 220, y = 470, scale = 1.7, flip = false },
+                    { kind = "hill", layer = "background", x = 1500, y = 490, scale = 2.2, flip = false },
+                    { kind = "star", layer = "background", x = 420, y = 70, scale = 0.7, flip = false },
+                    { kind = "star", layer = "background", x = 1300, y = 90, scale = 0.8, flip = false },
+                    { kind = "star", layer = "background", x = 1820, y = 60, scale = 0.6, flip = false },
+                    { kind = "tree", layer = "midground", x = 700, y = 476, scale = 1.0, flip = false }
+                },
+                objective = {
+                    enabled = true,
+                    carrierIndex = 1,
+                    doghouse = {
+                        tx = 20,
+                        ty = 15
+                    }
+                },
+                lure = {
+                    enabled = true,
+                    uses = 4,
+                    cooldown = 0.8,
+                    lifetime = 3,
+                    range = 880,
+                    noticeRadius = 260,
+                    flightSpeed = 1600
+                }
+            }
+        },
+    {
+            id = "strategy_catapult_heist",
+            name = "Strategy · Catapult Heist",
+            data = {
+                playerSpawn = {
+                    archetype = "walk_jump_ranged",
+                    tx = 20,
+                    ty = 17,
+                    stats = {
+                        maxHp = 220,
+                        moveSpeed = 270,
+                        damage = 22,
+                        cooldown = 0.42
+                    }
+                },
+                enemySpawns = {
+                    { archetype = "walk_melee", tx = 56, ty = 17, stats = { maxHp = 60, moveSpeed = 170, damage = 10, cooldown = 0.8 } },
+                    { archetype = "walk_melee", tx = 2, ty = 17, guard = true, anchored = true, stats = { maxHp = 900, moveSpeed = 190, damage = 12, cooldown = 0.8 }, patrol = { tx1 = 2, ty1 = 17, tx2 = 2, ty2 = 17, aggro = 160, aggroCooldown = 8 } },
+                    { archetype = "walk_ranged", tx = 40, ty = 12, stats = { maxHp = 60, moveSpeed = 150, damage = 8, cooldown = 1.0 } },
+                    { archetype = "walk_melee", tx = 46, ty = 17, guard = true, stats = { maxHp = 900, moveSpeed = 262, damage = 14, cooldown = 0.75 }, patrol = { tx1 = 42, ty1 = 17, tx2 = 52, ty2 = 17, aggro = 320, aggroCooldown = 8 } },
+                },
+                tileLayout = {
+                    "############################################################",
+                    "#...............................#..........................#",
+                    "#...............................#..........................#",
+                    "#...............................#..........................#",
+                    "#...............................#..........................#",
+                    "#...............................#..........................#",
+                    "#.............#.......#.........#..........................#",
+                    "#.............#.......#.........#..........................#",
+                    "#.............#########.........#..........................#",
+                    "#...............................#..........................#",
+                    "#...............................#..........................#",
+                    "#...............................#..........................#",
+                    "#...............................#.....=====.....=====......#",
+                    "#...............................#..........................#",
+                    "#..........................................................#",
+                    "#..........................................................#",
+                    "#..........................................................#",
+                    "############################################################"
+                },
+                platforms = {},
+                hazards = {
+                    { kind = "lever", x = 420, y = 526, w = 28, h = 36, channel = "B" },
+                    { kind = "bounce", x = 272, y = 536, w = 64, h = 16, angle = 295, redirectAngle = 295, strength = 1150, channel = "B" },
+                    { kind = "bounce", x = 912, y = 536, w = 64, h = 16, angle = 245, redirectAngle = 245, strength = 1150, channel = "B" },
+                    { kind = "plate", x = 592, y = 250, w = 224, h = 12, channel = "A" },
+                    { kind = "net", x = 592, y = 224, w = 224, h = 64, channel = "A" },
+                    { kind = "gate", x = 1040, y = 496, w = 32, h = 96, channel = "A" }
+                },
+                decor = {
+                    { kind = "hill", layer = "background", x = 240, y = 540, scale = 1.8, flip = false },
+                    { kind = "hill", layer = "background", x = 1500, y = 560, scale = 2.2, flip = false },
+                    { kind = "star", layer = "background", x = 300, y = 80, scale = 0.7, flip = false },
+                    { kind = "star", layer = "background", x = 1200, y = 110, scale = 0.8, flip = false },
+                    { kind = "star", layer = "background", x = 1700, y = 70, scale = 0.6, flip = false },
+                    { kind = "tree", layer = "midground", x = 860, y = 544, scale = 1.0, flip = false }
+                },
+                objective = {
+                    enabled = true,
+                    carrierIndex = 1,
+                    doghouse = {
+                        tx = 5,
+                        ty = 17
+                    }
+                },
+                lure = {
+                    enabled = true,
+                    uses = 2,
+                    cooldown = 0.8,
+                    lifetime = 4,
+                    range = 760,
+                    noticeRadius = 700,
+                    flightSpeed = 1600
+                }
+            }
         }
+
 }
