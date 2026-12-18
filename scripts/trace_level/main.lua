@@ -1,6 +1,7 @@
 -- Headless single-level trace for debugging the autoplayer on one level.
 -- Usage (from repo root): love scripts/trace_level <level_id> [options]
---   --max <s>      stop after this many simulated seconds (default 60)
+--   --max <s>      stop after this many simulated seconds (default: the level's
+--                  autoplayTimeLimit, else 60)
 --   --every <n>    print a state line every n frames (default 60 = 1s)
 --   --seed <n>     random seed (default 12345, same as the playthrough test)
 --   --quiet        only print the summary, events and bot log
@@ -17,7 +18,7 @@ local Sim = require("src.sim")
 local Autoplayer = require("src.autoplayer")
 
 local function parseArgs(arg)
-    local opts = { max = 60, every = 60, seed = 12345, quiet = false }
+    local opts = { max = nil, every = 60, seed = 12345, quiet = false }
     local i = 1
     while i <= #arg do
         local a = arg[i]
@@ -86,6 +87,8 @@ function love.load(arg)
         return
     end
     local data = Levels.builtinData(opts.id)
+    -- default: the level's own autoplay budget (multi-act levels declare a longer one)
+    opts.max = opts.max or (data and data.autoplayTimeLimit) or 60
     if not data then
         print("unknown level id: " .. opts.id .. " (use --list)")
         love.event.quit(1)

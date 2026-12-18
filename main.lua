@@ -779,7 +779,9 @@ local function updateGame(dt)
         if not autoRunLevelDone then
             local won = objective and objective:isWon()
             local dead = player and not player.alive
-            local timedOut = autoElapsed >= AUTO_RUN_TIMEOUT
+            local runEntry = autoRunEntries[autoRunIndex]
+            local limit = (runEntry and runEntry.data and runEntry.data.autoplayTimeLimit) or AUTO_RUN_TIMEOUT
+            local timedOut = autoElapsed >= limit
             if won or dead or timedOut then
                 autoRunLevelDone = true
                 autoRunFinishTimer = 0

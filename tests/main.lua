@@ -1456,6 +1456,41 @@ test("catapult heist: only an armed spring launches the guard into the caged cup
     expect(plate.pressed == true and gate.open == true, "the caged guard should hold the vault door open")
 end)
 
+test("showcase: a watchman netted mid-jump over the player does not wedge it", function()
+    -- Seed 4 nets a watchman in mid-air right above the bot as it carries the
+    -- bone through the doorway net; circle-normal pushes from netted bodies
+    -- above and below once pinned the player there for good.
+    local result = Playtest.run(Levels.builtinData("showcase_backyard_heist"), { maxTime = 120, seed = 4 })
+    expect(result.won, "the seed-4 showcase run should not get wedged among netted bodies")
+end)
+
+test("a loose bone buried under a netted body is squeezed out", function()
+    love.math.setRandomSeed(7)
+    local sim = Sim.new(Levels.builtinData("showcase_backyard_heist"))
+    local obj = sim.objective
+    local net
+    for _, h in ipairs(sim.hazards.list) do
+        if h.kind == "net" and h.channel == "D" then net = h end
+    end
+    local gunner = sim.enemies[4]
+    gunner.x, gunner.y, gunner.vx, gunner.vy = net.x, net.y + net.h * 0.5 - gunner.halfH - 1, 0, 0
+    sim.hazards:toggleChannel("D")
+    sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    expect(gunner.captured == true, "the gunner should be netted")
+    if obj.holder then
+        obj:detachHolder(obj.holder)
+    end
+    obj:setLoose(gunner.x, gunner.y, 0, 0)
+    for _ = 1, 20 do
+        sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    end
+    local b = obj.bone
+    expect(obj.state == "loose" and b, "the bone should still be loose")
+    expect(not Collision.aabbOverlap(b.x, b.y, b.halfW, b.halfH, gunner.x, gunner.y, gunner.halfW, gunner.halfH),
+        "the bone should be squeezed out from under the netted body")
+    expect(math.abs(b.x - gunner.x) < 120, "the bone should land right beside the netted body")
+end)
+
 test("built-in levels are winnable by an automated playthrough", function()
     local entries = Levels.builtinEntries()
     expect(#entries >= 6, "expected all built-in levels")
@@ -1472,6 +1507,7 @@ test("built-in levels are winnable by an automated playthrough", function()
         traversal_spring_circuit = { "A", "B", "C" }, -- all three spring levers must be latched
         strategy_night_watch = { "B" }, -- vault lever arms the watchmen's net
         strategy_catapult_heist = { "B" }, -- lever arms the catapult spring
+        showcase_backyard_heist = { "A", "C", "D" }, -- bark bell, shot bell arms the springs, getaway net lever
     }
     local expectedActive = {
         strategy_bait_and_weight = { "A" },
@@ -1483,6 +1519,7 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_doorbell = { "A" }, -- relay-lured guard rings pulse plate A from afar
         strategy_night_watch = { "A" }, -- doorbell in; a watchman netted on the inner plate holds it open
         strategy_catapult_heist = { "A" }, -- catapulted guard trapped on the cup plate
+        showcase_backyard_heist = { "B" }, -- the yard dog caged on the cup plate holds the vault door
     }
     local expectedCaptures = {
         strategy_bait_and_weight = 1,
@@ -1493,6 +1530,7 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_echo_snare = 1,
         strategy_night_watch = 2, -- both sturdy watchmen netted
         strategy_catapult_heist = 2, -- the cup cage holds the ringer and a catapulted pursuer/thief
+        showcase_backyard_heist = 3, -- the yard dog in the cage plus both watchmen in the doorway net
     }
     -- Minimum squeak-toy throws: decoys and remote plate presses.
     local expectedLureUses = {
@@ -1500,10 +1538,11 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_doorbell = 4, -- two-hop lure relay onto the plate to get in, and again to get out
         strategy_night_watch = 3, -- relay in, then bait the netted plate before arming (4 toys: no relay out)
         strategy_catapult_heist = 2, -- catapult the ringer into the cage, then the vault pursuer
+        showcase_backyard_heist = 2, -- catapult the yard dog, then net the bone-room watchmen
     }
     local failures = {}
     for _, entry in ipairs(entries) do
-        local result = Playtest.run(entry.data, { maxTime = 60, seed = 12345 })
+        local result = Playtest.run(entry.data, { maxTime = entry.data.autoplayTimeLimit or 60, seed = 12345 })
         local status = result.won and "WON" or (result.defeated and "DEFEATED" or "STUCK")
         local latched = {}
         for _, ch in ipairs({ "A", "B", "C", "D" }) do

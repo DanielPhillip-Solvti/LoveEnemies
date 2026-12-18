@@ -126,6 +126,8 @@ If the branch has an upstream, push normally; if not, push to the current branch
 - **Seed every sim-driven unit test.** LÖVE seeds `love.math` from the clock, so a focused test that builds a `Sim` without `love.math.setRandomSeed(...)` is flaky (patrols and AI choices vary). Run the suite several times before committing, and check the test command's exit code, not just grepped output.
 - **Sweep seeds before calling a level done.** One seed's win can hide a 7/12 level. Run `Playtest.run` over ~12 seeds for each new level (a throwaway harness in the scratchpad is fine) and trace the failing seeds; the fixes this exposes (e.g. kiting a chaser into a trap instead of hoping it wanders in) are usually the real bot improvement.
 - **Check movement assumptions against the physics.** Variable jump height (gravity x1.65 while rising without `jumpHeld`) silently shortened every bot bounce launch; a planner that predicts trajectories must hold the inputs the prediction assumes.
+- **Big levels: design for humans first, then check fairness.** A geometry flaw the bot hits is often one a player would hit too (a pond bank level with the waterline traps swimmers; a dead-end ledge against a wall; a route reachable only one way strands a dropped bone). Fix those in the level, not the bot. Give multi-act levels `autoplayTimeLimit` in their data rather than squeezing them under 60s.
+- **Watch it at speed.** After the headless sweep passes, drive the real game (`autoSpeed`) with the screenshot harness; tests can't tell you whether a set piece reads well on screen.
 - **Log bot decisions.** Append to `bot.log` when the bot commits to a plan step (device pick, lure hop) with the relevant positions; `trace_level.sh` prints it.
 
 ## Rules

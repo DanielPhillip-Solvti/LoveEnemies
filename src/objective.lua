@@ -383,6 +383,46 @@ function Objective:update(dt, actors, tilemap, platforms, hazards)
         end
     end
 
+    -- A bone buried under a netted (immovable) body could never be reached
+    -- or grabbed. Squeeze it out to whichever side is clear of other captured
+    -- bodies and solid tiles.
+    if b.onGround and actors then
+        for _, a in ipairs(actors) do
+            if a.alive and a.captured
+               and Collision.aabbOverlap(b.x, b.y, b.halfW, b.halfH, a.x, a.y, a.halfW, a.halfH) then
+                local function clear(x)
+                    if tm and Collision.overlapsSolid(tm, x, b.y, b.halfW, b.halfH) then
+                        return false
+                    end
+                    for _, o in ipairs(actors) do
+                        if o.alive and o.captured
+                           and Collision.aabbOverlap(x, b.y, b.halfW + 4, b.halfH, o.x, o.y, o.halfW, o.halfH) then
+                            return false
+                        end
+                    end
+                    return true
+                end
+                local first = (b.x <= a.x) and -1 or 1
+                for step = 1, 8 do
+                    local placed = false
+                    for _, side in ipairs({ first, -first }) do
+                        local x = a.x + side * (a.halfW + b.halfW + 4 + (step - 1) * 24)
+                        if clear(x) then
+                            b.x = x
+                            b.vx = side * 60
+                            placed = true
+                            break
+                        end
+                    end
+                    if placed then
+                        break
+                    end
+                end
+                break
+            end
+        end
+    end
+
     local worldW = tm and tm.width or 0
     local worldH = tm and tm.height or 0
     if b.x - b.halfW < 0 then
