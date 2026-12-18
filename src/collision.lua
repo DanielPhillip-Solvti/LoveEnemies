@@ -322,6 +322,22 @@ function Collision.resolveActorOverlaps(actors, tilemap)
                                 ny = 0
                             end
 
+                            -- A netted body is an immovable box: stand on top of it, or be
+                            -- pushed out sideways. Circle normals between two netted bodies
+                            -- (one caught mid-jump above) would pin a mobile actor in place.
+                            if a.captured ~= b.captured then
+                                local c = a.captured and a or b
+                                local m = a.captured and b or a
+                                if m.y >= c.y - c.halfH * 0.5 then
+                                    local sign = (dx >= 0) and 1 or -1
+                                    if math.abs(dx) < 0.01 then
+                                        sign = (a.id < b.id) and 1 or -1
+                                    end
+                                    nx = sign
+                                    ny = 0
+                                end
+                            end
+
                             local pushA = 0.5
                             local pushB = 0.5
                             if a.captured and b.captured then

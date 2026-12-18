@@ -38,6 +38,53 @@ end
 
 -- Find a latched trigger for `channel` that can be operated from a node in
 -- the reachable navgraph distance map. Returns { hazard, node } or nil.
+-- Is one of the player's shots still flying? A second shot at an attack
+-- switch before the first lands toggles it straight back off.
+local function playerShotInFlight(sim)
+    local p = sim.player
+    for _, proj in ipairs(sim.combat.projectiles) do
+        if proj.alive and proj.team == p.team then
+            return true
+        end
+    end
+    return false
+end
+
+local function segmentDist(px, py, ax, ay, bx, by)
+    local dx, dy = bx - ax, by - ay
+    local len2 = dx * dx + dy * dy
+    local t = len2 > 0 and math.max(0, math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) or 0
+    return dist(px, py, ax + dx * t, ay + dy * t)
+end
+
+-- Opportunistic fire while busy with something else (waiting on a catapult):
+-- shoot the nearest visible non-sturdy enemy, never `spare` (a ringer whose
+-- investigation damage would end) and never along a line passing near it.
+local function fireAtNearestThreat(sim, intent, spare)
+    local p = sim.player
+    if p.attack.id ~= "ranged" or p.attackCooldown > 0 then
+        return false
+    end
+    local best, bestD = nil, math.huge
+    for _, e in ipairs(sim.enemies) do
+        if e.alive and not e.captured and e ~= spare and not e.guard then
+            local d = dist(p.x, p.y, e.x, e.y)
+            if d <= 520 and d < bestD and Collision.hasLineOfSight(sim.tilemap, p.x, p.y, e.x, e.y)
+               and not (spare and segmentDist(spare.x, spare.y, p.x, p.y, e.x, e.y) < 56) then
+                best, bestD = e, d
+            end
+        end
+    end
+    if not best then
+        return false
+    end
+    local t = bestD / math.max(1, p.attack.projectileSpeed or 520)
+    intent.aimX = best.x + (best.vx or 0) * t
+    intent.aimY = best.y + (best.vy or 0) * t
+    intent.attackPressed = true
+    return true
+end
+
 local function findTriggerInArea(sim, channel, distMap)
     local nav = sim.navgraph
     local best, bestScore = nil, math.huge
@@ -520,9 +567,6 @@ local RELAY_HOP_FRACTION = 0.75
 -- (only the toy's short flight needs margin).
 local RELAY_NOTICE_FRACTION = 0.85
 local function relayHops(sim, ringer, plate, hopR)
-    if dist(ringer.x, ringer.y, plate.x, plate.y) <= hopR then
-        return { { x = plate.x, y = plate.y - 4 } }
-    end
     local nav = sim.navgraph
     local mv = movementIdOf(ringer)
     local start = nav:findNearestNode(ringer.x, ringer.y, mv, mv ~= "fly")
@@ -530,9 +574,14 @@ local function relayHops(sim, ringer, plate, hopR)
     if not start or not goal or dist(goal.x, goal.y, plate.x, plate.y) > plate.w then
         return nil
     end
+    -- The ringer must be able to get onto the plate at all (a walker cannot
+    -- reach a plate in a walled cup, however close the toy lands).
     local path = nav:findPath(start.id, goal.id, mv)
     if not path then
         return nil
+    end
+    if dist(ringer.x, ringer.y, plate.x, plate.y) <= hopR then
+        return { { x = plate.x, y = plate.y - 4 } }
     end
     local hops = {}
     local ax, ay = ringer.x, ringer.y
@@ -617,6 +666,16 @@ end
 -- that launch with the ringer's own air control; if it lands on the plate,
 -- arm the pad (via a reachable latching trigger) and toss the toy onto the
 -- plate. A walk-only ringer that lands in a cup is trapped on the plate.
+-- Can the player walk to the near side of `gate` (where they would wait)?
+local function gateApproachReachable(sim, gate)
+    local p = sim.player
+    local side = (p.x >= gate.x) and 1 or -1
+    local ax = gate.x + side * (gate.w * 0.5 + 40)
+    local ay = gate.y + gate.h * 0.5 - (p.halfH or 16)
+    local _, _, ok = playerPathTo(sim, ax, ay, 96)
+    return ok == true
+end
+
 local function findCatapultPress(sim, targetX, targetY)
     local lure = sim.lure
     if not (lure and lure:isEnabled() and (lure.usesLeft > 0 or lure.active or lure.flying)) then
@@ -1162,6 +1221,22 @@ function Bot:walkStraight(intent, targetX, dt, avoidX)
         intent.jumpPressed = true
         intent.jumpHeld = true
     end
+    -- Swimming: hold jump to rise to the surface while pushing into the bank,
+    -- so the body slides over its lip. Never press jump while touching the
+    -- bank (that is a wall jump straight back into the water); tap it only
+    -- when clear of the wall, where it is a surfacing kick or an air jump.
+    if p.inWater and intent.moveX ~= 0 then
+        intent.jumpHeld = true
+        self.swimKick = (self.swimKick or 0) + dt
+        local onWall = p.onWallLeft or p.onWallRight
+        if blocked and not onWall and self.swimKick >= 0.3 then
+            self.swimKick = 0
+            intent.jumpPressed = true
+        end
+        if onWall then
+            intent.jumpPressed = false
+        end
+    end
 end
 
 function Bot:runStrategy(dt, intent, task)
@@ -1507,16 +1582,22 @@ function Bot:runCatapult(dt, intent, task)
             intent.aimX, intent.aimY = trig.x, trig.y
             if Collision.hasLineOfSight(sim.tilemap, p.x, p.y, trig.x, trig.y) and d <= 460 then
                 intent.moveX = 0
-                intent.attackPressed = p.attackCooldown <= 0
+                intent.attackPressed = p.attackCooldown <= 0 and not playerShotInFlight(sim)
+                return intent -- lined up on the switch: every shot is for it
             else
                 self:walkStraight(intent, trig.x, dt, pad.x)
             end
+        end
+        if not intent.interact and not intent.barkHeld then
+            fireAtNearestThreat(sim, intent, task.ringer)
         end
         return intent
     end
     self.catapultArmLogged = false
     local throwing = lure.flying or (lure.active and dist(lure.targetX, lure.targetY, task.toyX, task.toyY) < 24)
-    if not throwing and lure:canThrow() and dist(p.x, p.y, task.toyX, task.toyY) <= lure.config.range * 0.95 then
+    local ringerNear = dist(task.ringer.x, task.ringer.y, task.toyX, task.toyY) <= lure.config.noticeRadius * 0.9
+    if not throwing and ringerNear and lure:canThrow()
+       and dist(p.x, p.y, task.toyX, task.toyY) <= lure.config.range * 0.95 then
         intent.moveX = 0
         intent.aimX, intent.aimY = task.toyX, task.toyY
         intent.lurePressed = true
@@ -1534,6 +1615,7 @@ function Bot:runCatapult(dt, intent, task)
         waitX = gate.x - side * 0 + side * (gate.w * 0.5 + 40)
     end
     self:walkStraight(intent, waitX, dt, pad.x)
+    fireAtNearestThreat(sim, intent, ringer)
     return intent
 end
 
@@ -1821,14 +1903,7 @@ function Bot:runBouncePlan(dt, mission)
                 if los and d <= 460 then
                     intent.moveX = 0
                     intent.aimX, intent.aimY = h.x, h.y
-                    local inFlight = false
-                    for _, proj in ipairs(sim.combat.projectiles) do
-                        if proj.alive and proj.team == p.team then
-                            inFlight = true
-                            break
-                        end
-                    end
-                    if p.attackCooldown <= 0 and not inFlight then
+                    if p.attackCooldown <= 0 and not playerShotInFlight(sim) then
                         intent.attackPressed = true
                     end
                 else
@@ -2104,8 +2179,26 @@ function Bot:decide(dt)
         if self.remoteCheckTimer <= 0 then
             self.remoteCheckTimer = 0.25
             self.remoteTask = nil
-            local rp = findRemotePress(sim, mission.x, mission.y)
-                or findCatapultPress(sim, mission.x, mission.y)
+            -- Price both ways to ring the plate in toys: a relay spends one
+            -- per hop, a catapult one toy plus a free trigger.
+            local relay = findRemotePress(sim, mission.x, mission.y)
+            local cat = findCatapultPress(sim, mission.x, mission.y)
+            local rp = relay
+            if cat and (not relay or #relay.hops > 1) then
+                rp = cat
+            end
+            -- A chosen catapult stays chosen while its ringer is free: a
+            -- patrolling ringer drifts out of notice range and comes back.
+            local prev = self.lastCatapult
+            if prev and not prev.gate.open and prev.ringer.alive and not prev.ringer.captured
+               and (not rp or rp.kind ~= "catapult") then
+                rp = prev
+            end
+            self.lastCatapult = (rp and rp.kind == "catapult") and rp or nil
+            -- Only for a gate whose near side we can reach: earlier gates first.
+            if rp and not gateApproachReachable(sim, rp.gate) then
+                rp = nil
+            end
             if rp then
                 local _, _, ok, directReachable = playerPathTo(sim, mission.x, mission.y, mission.maxGoalDist)
                 if not ok and not directReachable then
@@ -2507,14 +2600,7 @@ function Bot:decide(dt)
                 if hasLOS and dDev <= 470 then
                     intent.aimX = dev.x
                     intent.aimY = dev.y
-                    local inFlight = false
-                    for _, proj in ipairs(sim.combat.projectiles) do
-                        if proj.alive and proj.team == p.team then
-                            inFlight = true
-                            break
-                        end
-                    end
-                    if p.attackCooldown <= 0 and not inFlight then
+                    if p.attackCooldown <= 0 and not playerShotInFlight(sim) then
                         intent.attackPressed = true
                     end
                 end
