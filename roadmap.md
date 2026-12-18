@@ -10,7 +10,7 @@
 - Catch-net channel device: holds enemies while active, keeps them weighing pressure plates, releases when off, and drops a captured carrier's bone.
 - Sturdy guard profile (`guard` flag) with high health and reduced attack damage/knockback; bark and lures still move guards.
 - Post guards (`anchored` flag) that hold their patrol position until lured or bark-scared away.
-- Built-in strategic levels: Bait and Weight, Heel, Off the Post, Fetch and Run, Bone Bait, Echo Snare.
+- Built-in strategic levels: Bait and Weight, Heel, Off the Post, Fetch and Run, Bone Bait, Echo Snare, Doorbell (multi-hop lure relay onto a remote pulse plate).
 - Branching escape level: Forked Yard (decoy lure on the ground route or sight-sentry catwalk climb above).
 - No-jump traversal showcase: Spring Circuit (three lever-armed bounce pads form a climb-and-return circuit with midair steering).
 - Headless tests for lure, net/plate latching, guard resistance, serialization, and intended-solution captures.

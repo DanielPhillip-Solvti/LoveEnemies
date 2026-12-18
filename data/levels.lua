@@ -1248,5 +1248,72 @@ return {
                     }
                 }
             }
+        },
+    {
+            id = "strategy_doorbell",
+            name = "Strategy · Doorbell",
+            data = {
+                playerSpawn = {
+                    archetype = "walk_jump_ranged",
+                    tx = 18,
+                    ty = 13,
+                    stats = {
+                        maxHp = 220,
+                        moveSpeed = 270,
+                        damage = 22,
+                        cooldown = 0.42
+                    }
+                },
+                enemySpawns = {
+                    { archetype = "walk_melee", tx = 52, ty = 13, stats = { maxHp = 60, moveSpeed = 170, damage = 10, cooldown = 0.8 } },
+                    { archetype = "walk_melee", tx = 2, ty = 13, guard = true, anchored = true, stats = { maxHp = 900, moveSpeed = 190, damage = 12, cooldown = 0.8 }, patrol = { tx1 = 2, ty1 = 13, tx2 = 2, ty2 = 13, aggro = 160, aggroCooldown = 8 } },
+                    { archetype = "walk_ranged", tx = 38, ty = 9, stats = { maxHp = 60, moveSpeed = 150, damage = 8, cooldown = 1.0 } },
+                    { archetype = "walk_ranged", tx = 48, ty = 9, stats = { maxHp = 60, moveSpeed = 150, damage = 8, cooldown = 1.0 } },
+                },
+                tileLayout = {
+                    "########################################################",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#........................#",
+                    "#.............................#.....=====.....=====....#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "#......................................................#",
+                    "########################################################"
+                },
+                platforms = {},
+                hazards = {
+                    { kind = "plate", x = 430, y = 410, w = 64, h = 12, channel = "A", pulse = 0.8 },
+                    { kind = "gate", x = 976, y = 368, w = 32, h = 96, channel = "A" }
+                },
+                decor = {
+                    { kind = "hill", layer = "background", x = 200, y = 400, scale = 1.6, flip = false },
+                    { kind = "hill", layer = "background", x = 1100, y = 420, scale = 2.0, flip = false },
+                    { kind = "star", layer = "background", x = 520, y = 70, scale = 0.7, flip = false },
+                    { kind = "tree", layer = "midground", x = 560, y = 410, scale = 1.0, flip = false }
+                },
+                objective = {
+                    enabled = true,
+                    carrierIndex = 1,
+                    doghouse = {
+                        tx = 16,
+                        ty = 13
+                    }
+                },
+                lure = {
+                    enabled = true,
+                    uses = 6,
+                    cooldown = 0.8,
+                    lifetime = 3,
+                    range = 880,
+                    noticeRadius = 260,
+                    flightSpeed = 1600
+                }
+            }
         }
 }

@@ -418,6 +418,13 @@ local function gateAheadOf(h, p, targetX, targetY)
     end
 end
 
+-- Seconds the player needs to run from a plate back to the gate it holds.
+local function plateRunTime(sim, plate, gate)
+    local p = sim.player
+    local speed = ((p.movement and p.movement.moveSpeed) or 270) * (p.speedMul or 1)
+    return dist(plate.x, plate.y, gate.x, gate.y) / math.max(1, speed)
+end
+
 local function findDeviceTarget(sim, targetX, targetY)
     local nav = sim.navgraph
     local p = sim.player
@@ -453,6 +460,17 @@ local function findDeviceTarget(sim, targetX, targetY)
     for _, h in ipairs(sim.hazards.list) do
         local kindOk = h.kind == "lever" or h.kind == "echo_sensor" or h.kind == "attack_switch"
             or (h.kind == "plate" and (h.pulse or 0) > 0)
+        if kindOk and h.kind == "plate" then
+            -- A pulse plate only helps if its linger covers the run back to
+            -- a gate it holds; otherwise it needs a remote press.
+            for _, g in ipairs(sim.hazards.list) do
+                if g.kind == "gate" and g.channel == h.channel and not g.open
+                   and h.pulse < plateRunTime(sim, h, g) * 1.15 then
+                    kindOk = false
+                    break
+                end
+            end
+        end
         if kindOk and h.channel and h.channel ~= "" then
             local isOn = sim.hazards.channelOn[h.channel] == true
             local needOn = neededOn[h.channel] and not isOn
@@ -485,6 +503,104 @@ local function findDeviceTarget(sim, targetX, targetY)
                                 maxReach = maxReach,
                                 desiredOn = needOn and true or false,
                             }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- Lure relay hops for a ringer to reach a plate: walk the ringer's own
+-- navgraph path and cut it into waypoints each within `hopR` of the previous
+-- one, ending on the plate. Returns nil if the ringer cannot path there.
+local RELAY_HOP_FRACTION = 0.75
+-- Looser radius for picking the next throw from where the ringer stands now
+-- (only the toy's short flight needs margin).
+local RELAY_NOTICE_FRACTION = 0.85
+local function relayHops(sim, ringer, plate, hopR)
+    if dist(ringer.x, ringer.y, plate.x, plate.y) <= hopR then
+        return { { x = plate.x, y = plate.y - 4 } }
+    end
+    local nav = sim.navgraph
+    local mv = movementIdOf(ringer)
+    local start = nav:findNearestNode(ringer.x, ringer.y, mv, mv ~= "fly")
+    local goal = nav:findNearestNode(plate.x, plate.y, mv, mv ~= "fly")
+    if not start or not goal or dist(goal.x, goal.y, plate.x, plate.y) > plate.w then
+        return nil
+    end
+    local path = nav:findPath(start.id, goal.id, mv)
+    if not path then
+        return nil
+    end
+    local hops = {}
+    local ax, ay = ringer.x, ringer.y
+    local lastIn = nil
+    for _, step in ipairs(path) do
+        local n = step.node
+        if dist(ax, ay, n.x, n.y) <= hopR then
+            lastIn = n
+        else
+            if not lastIn then
+                return nil
+            end
+            hops[#hops + 1] = { x = lastIn.x, y = lastIn.y }
+            ax, ay = lastIn.x, lastIn.y
+            if dist(ax, ay, n.x, n.y) > hopR then
+                return nil
+            end
+            lastIn = n
+        end
+        if dist(ax, ay, plate.x, plate.y) <= hopR then
+            break
+        end
+    end
+    if dist(ax, ay, plate.x, plate.y) > hopR then
+        if lastIn and dist(lastIn.x, lastIn.y, plate.x, plate.y) <= hopR then
+            hops[#hops + 1] = { x = lastIn.x, y = lastIn.y }
+        else
+            return nil
+        end
+    end
+    hops[#hops + 1] = { x = plate.x, y = plate.y - 4 }
+    return hops
+end
+
+-- Remote plate press: a closed gate held by a plate the player cannot both
+-- press and still reach the gate through (no pulse linger, or a linger
+-- shorter than the run). A non-carrier enemy is lured onto that plate to
+-- "ring the doorbell", leading it there in several lure hops when its post
+-- is outside the toy's notice radius.
+local function findRemotePress(sim, targetX, targetY)
+    local lure = sim.lure
+    if not (lure and lure:isEnabled() and (lure.usesLeft > 0 or lure.active or lure.flying)) then
+        return nil
+    end
+    local p = sim.player
+    local carrier = sim.objective and sim.objective.carrier or nil
+    local hopR = lure.config.noticeRadius * RELAY_HOP_FRACTION
+    local budget = lure.usesLeft + ((lure.active or lure.flying) and 1 or 0)
+    local best = nil
+    for _, gate in ipairs(sim.hazards.list) do
+        if gate.kind == "gate" and not gate.invert and not gate.open and gate.channel and gate.channel ~= ""
+           and gateAheadOf(gate, p, targetX, targetY) then
+            for _, plate in ipairs(sim.hazards.list) do
+                if plate.kind == "plate" and plate.channel == gate.channel
+                   and (plate.pulse or 0) < plateRunTime(sim, plate, gate) * 1.15 then
+                    for _, e in ipairs(sim.enemies) do
+                        if e.alive and not e.captured and e ~= carrier and e ~= p then
+                            local hops = relayHops(sim, e, plate, hopR)
+                            if hops and #hops <= budget then
+                                local score = #hops * 1000 + dist(p.x, p.y, gate.x, gate.y)
+                                if not best or score < best.score then
+                                    best = {
+                                        kind = "remotePress", gate = gate, plate = plate,
+                                        ringer = e, hops = hops, hopR = hopR, score = score,
+                                        noticeR = lure.config.noticeRadius * RELAY_NOTICE_FRACTION,
+                                    }
+                                end
+                            end
                         end
                     end
                 end
@@ -1012,6 +1128,100 @@ function Bot:runStrategy(dt, intent, task)
     return intent
 end
 
+-- Execute a remote plate press: stage at the closest reachable point to the
+-- gate, then lob the lure along the relay hops (always to the furthest hop the
+-- ringer can currently notice) until it investigates on the plate. Never shoot
+-- the ringer, which would end its investigation. Normal routing resumes once
+-- the gate is open.
+function Bot:runRemotePress(dt, intent, task)
+    local sim = self.sim
+    local p = sim.player
+    local lure = sim.lure
+    local plate, gate, ringer = task.plate, task.gate, task.ringer
+    self.lastMissionKind = "remotePress"
+    self.lastFocus = ringer
+    intent.attackPressed = false
+    intent.barkHeld = false
+    if self.remoteGate ~= gate or (self.remoteStageTimer or 0) <= 0 then
+        self.remoteGate = gate
+        self.remoteStageTimer = 0.5
+        local nav = sim.navgraph
+        local mv = movementIdOf(p)
+        local start = nav:findNearestNode(p.x, p.y, mv, true)
+        self.remoteStage, self.remotePath = nil, nil
+        if start then
+            self.remoteStage, self.remotePath = nav:findBestApproachNode(start.id, gate.x, gate.y, mv)
+        end
+        self.pathIndex = 1
+    end
+    self.remoteStageTimer = self.remoteStageTimer - dt
+    local stage = self.remoteStage
+    local stageX = stage and stage.x or p.x
+    local stageY = stage and stage.y or p.y
+    local range = lure.config.range * 0.95
+    local atStage = dist(p.x, p.y, stageX, stageY) < 40 and p.onGround
+
+    local function goStage()
+        if atStage or not stage then
+            intent.moveX = 0
+            return
+        end
+        local mvIntent = self:followPath(dt, self.remotePath, stageX, stageY)
+        intent.moveX, intent.jumpPressed, intent.jumpHeld, intent.dropPressed =
+            mvIntent.moveX, mvIntent.jumpPressed, mvIntent.jumpHeld, mvIntent.dropPressed
+    end
+
+    -- Furthest hop along the chain the ringer would notice from where it is.
+    local hops = task.hops
+    local hop = hops[1]
+    for i = #hops, 1, -1 do
+        if dist(ringer.x, ringer.y, hops[i].x, hops[i].y) <= task.noticeR then
+            hop = hops[i]
+            break
+        end
+    end
+    local finalHop = hops[#hops]
+    local lureOnHop = (lure.flying or lure.active)
+        and dist(lure.targetX, lure.targetY, hop.x, hop.y) < 24
+    -- While the ringer is still walking to an intermediate toy, let it arrive
+    -- before moving the toy on (unless it can already notice the plate).
+    local settled = dist(ringer.x, ringer.y, lure.x, lure.y) <= 48
+        and math.abs(ringer.vx or 0) < 30
+    local walkingToToy = lure.active and hop ~= finalHop and not settled
+    if lure.flying or lureOnHop or walkingToToy then
+        -- Toy is already where the ringer needs it: wait at the gate when
+        -- the bell is about to ring, otherwise hold position.
+        if hop == finalHop then
+            goStage()
+        else
+            intent.moveX = 0
+        end
+        intent.aimX, intent.aimY = plate.x, plate.y
+        return intent
+    end
+    if dist(p.x, p.y, hop.x, hop.y) > range then
+        -- Next hop is out of throwing range: edge toward it.
+        self:walkStraight(intent, hop.x, dt)
+        return intent
+    end
+    if hop == finalHop and not atStage and stage
+       and dist(stageX, stageY, hop.x, hop.y) <= range and not lure.active then
+        -- Ring from the gate so the window is spent crossing, not running.
+        goStage()
+        return intent
+    end
+    intent.moveX = 0
+    intent.aimX = hop.x
+    intent.aimY = hop.y
+    if lure:canThrow() then
+        intent.lurePressed = true
+        self.log[#self.log + 1] = string.format("%.2fs remote press ch=%s hop %.0f,%.0f%s from %.0f,%.0f ringer %.0f,%.0f",
+            sim.elapsed, tostring(plate.channel), hop.x, hop.y, hop == finalHop and " (plate)" or "",
+            p.x, p.y, ringer.x, ringer.y)
+    end
+    return intent
+end
+
 function Bot:clearBouncePlan()
     self.bouncePlan = nil
     self.bounceStep = nil
@@ -1303,6 +1513,28 @@ function Bot:update(dt)
 
     if not mission then
         return intent
+    end
+
+    -- Remote plate press: lure a nearby enemy onto a plate whose gate the
+    -- player could not reach in time after pressing it themselves.
+    if not mission.airborne then
+        self.remoteCheckTimer = (self.remoteCheckTimer or 0) - dt
+        if self.remoteCheckTimer <= 0 then
+            self.remoteCheckTimer = 0.25
+            self.remoteTask = nil
+            local rp = findRemotePress(sim, mission.x, mission.y)
+            if rp then
+                local _, _, ok, directReachable = playerPathTo(sim, mission.x, mission.y, mission.maxGoalDist)
+                if not ok and not directReachable then
+                    self.remoteTask = rp
+                end
+            end
+        end
+        local rp = self.remoteTask
+        if rp and not rp.gate.open and rp.ringer.alive and not rp.ringer.captured then
+            self.device = nil
+            return self:runRemotePress(dt, intent, rp)
+        end
     end
 
     -- Device repair step when a closed gate blocks the objective route.

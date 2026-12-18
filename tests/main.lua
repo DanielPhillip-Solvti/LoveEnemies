@@ -1279,6 +1279,52 @@ test("escape forked yard upper catwalk route is physically traversable", functio
     expect(sim.objective:isWon() == true, "upper catwalk route should reach the doghouse")
 end)
 
+test("doorbell plate cannot be pressed solo or rung with a single direct toss", function()
+    local raw = Levels.builtinData("strategy_doorbell")
+    expect(type(raw) == "table", "strategy_doorbell built-in missing")
+    local plate, gate
+    local sim = Sim.new(raw)
+    for _, h in ipairs(sim.hazards.list) do
+        if h.kind == "plate" then plate = h elseif h.kind == "gate" then gate = h end
+    end
+    expect(plate and gate and plate.channel == gate.channel, "plate and gate should share a channel")
+    local p = sim.player
+    -- Solo press: stand on the plate, then sprint for the gate.
+    local t = 0
+    while t < 4 and math.abs(p.x - plate.x) > 6 do
+        sim:step(1 / 60, { moveX = (plate.x > p.x) and 1 or -1, moveY = 0 })
+        t = t + 1 / 60
+    end
+    expect(sim.hazards.channelOn[plate.channel] == true, "standing on the plate should ring it")
+    local reached = false
+    t = 0
+    while t < 4 do
+        sim:step(1 / 60, { moveX = 1, moveY = 0 })
+        t = t + 1 / 60
+        if p.x > gate.x + gate.w then
+            reached = true
+            break
+        end
+    end
+    expect(not reached, "the pulse window must be too short to run from the plate through the gate")
+
+    -- Single toss straight onto the plate: the posted guard is out of notice.
+    sim = Sim.new(raw)
+    local guard
+    for _, e in ipairs(sim.enemies) do
+        if e.guard then guard = e end
+    end
+    expect(guard and guard.ai.anchored, "doorbell ringer should be an anchored sturdy guard")
+    sim:step(1 / 60, { moveX = 0, moveY = 0, lurePressed = true, aimX = plate.x, aimY = plate.y - 4 })
+    local gx = guard.x
+    for _ = 1, 150 do
+        sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    end
+    expect(sim.lure.usesLeft == sim.lure.config.uses - 1, "the toss should consume one toy")
+    expect(math.abs(guard.x - gx) < 8, "the guard should ignore a toy beyond its notice radius")
+    expect(sim.hazards.channelOn[plate.channel] ~= true, "a direct toss should not ring the plate")
+end)
+
 test("built-in levels are winnable by an automated playthrough", function()
     local entries = Levels.builtinEntries()
     expect(#entries >= 6, "expected all built-in levels")
@@ -1301,6 +1347,7 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_fetch_and_run = { "A" },
         strategy_bone_bait = { "A" }, -- captured guard weighs plate A
         strategy_echo_snare = { "A" }, -- captured guard weighs plate A
+        strategy_doorbell = { "A" }, -- relay-lured guard rings pulse plate A from afar
     }
     local expectedCaptures = {
         strategy_bait_and_weight = 1,
@@ -1309,6 +1356,11 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_fetch_and_run = 2,
         strategy_bone_bait = 1,
         strategy_echo_snare = 1,
+    }
+    -- Minimum squeak-toy throws: decoys and remote plate presses.
+    local expectedLureUses = {
+        escape_forked_yard = 1, -- decoy throw to peel the ground guard away
+        strategy_doorbell = 4, -- two-hop lure relay onto the plate to get in, and again to get out
     }
     local failures = {}
     for _, entry in ipairs(entries) do
@@ -1360,10 +1412,13 @@ test("built-in levels are winnable by an automated playthrough", function()
                 failures[#failures + 1] = string.format("%s captured %d enemies, expected at least %d",
                     entry.id, result.captures or 0, minCaptures)
             end
-            if entry.id == "escape_forked_yard" then
+            local minLure = expectedLureUses[entry.id]
+            if minLure then
                 local lure = result.sim and result.sim.lure
-                if not (lure and lure.config.uses > 0 and lure.usesLeft < lure.config.uses) then
-                    failures[#failures + 1] = "escape_forked_yard won without using the decoy lure"
+                local used = lure and (lure.config.uses - lure.usesLeft) or 0
+                if used < minLure then
+                    failures[#failures + 1] = string.format("%s used the lure %d times, expected at least %d",
+                        entry.id, used, minLure)
                 end
             end
         end
