@@ -466,6 +466,37 @@ function Hazards:syncSolids(tilemap)
     tilemap.dynamicSolids = solids
 end
 
+-- Gate solids (same shape/order as syncSolids) for a hypothetical channel
+-- state, ignoring the never-crush refusal. Used to pre-bake nav graphs for the
+-- gate layouts one channel flip away.
+function Hazards:predictGateSolids(channelOn)
+    local solids = {}
+    for _, h in ipairs(self.list) do
+        if h.kind == "gate" then
+            local active = h.channel ~= "" and channelOn[h.channel] == true
+            local open = h.invert and (not active) or ((not h.invert) and active)
+            if not open then
+                local x0, y0, x1, y1 = self:rectOf(h)
+                solids[#solids + 1] = { x1 = x0, y1 = y0, x2 = x1, y2 = y1, gate = h }
+            end
+        end
+    end
+    return solids
+end
+
+-- Channels that drive at least one gate (flipping any other channel never
+-- changes nav geometry).
+function Hazards:gateChannels()
+    local seen, out = {}, {}
+    for _, h in ipairs(self.list) do
+        if h.kind == "gate" and h.channel ~= "" and not seen[h.channel] then
+            seen[h.channel] = true
+            out[#out + 1] = h.channel
+        end
+    end
+    return out
+end
+
 function Hazards:consumeGeometryChanged()
     local changed = self.geometryChanged
     self.geometryChanged = false

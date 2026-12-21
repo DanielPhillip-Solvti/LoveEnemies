@@ -10,7 +10,12 @@ local function dist(x1, y1, x2, y2)
 end
 
 local function edgeKey(edge)
-    return edge.from .. ">" .. edge.to .. ":" .. edge.type
+    local key = edge.key
+    if not key then
+        key = edge.from .. ">" .. edge.to .. ":" .. edge.type
+        edge.key = key
+    end
+    return key
 end
 
 -- Check if a parabolic jump arc from (x1, y1) to (x2, y2) clears solid tiles.
@@ -36,8 +41,11 @@ local function jumpArcClear(tilemap, x1, y1, x2, y2, extraApex)
     return true
 end
 
-function NavGraph.new(tilemap, platforms)
+-- opts.yield: optional function called periodically during bake; NavCache
+-- passes one that yields the bake coroutine so it can be time-sliced.
+function NavGraph.new(tilemap, platforms, opts)
     local self = setmetatable({}, NavGraph)
+    self.yieldFn = opts and opts.yield or nil
     self.tilemap = tilemap
     self.platforms = platforms
     self.nodes = {}
@@ -47,7 +55,23 @@ function NavGraph.new(tilemap, platforms)
     self.dynamicAdj = {}
     self.platformEdgeTimer = 0
     self:bake()
+    self.yieldFn = nil
     return self
+end
+
+-- Re-attach a cached graph to the live world: same state a fresh bake would
+-- have (live tilemap, platform nodes at current positions, fresh platform edges).
+function NavGraph:activate(tilemap)
+    self.tilemap = tilemap
+    for _, node in ipairs(self.platformNodes) do
+        local p = node.platform
+        p.navNode = node
+        node.x = p.x
+        node.y = p.y + node.yOffset
+        node.tx, node.ty = tilemap:worldToTile(p.x, node.y)
+    end
+    self.platformEdgeTimer = 0
+    self:refreshPlatformEdges()
 end
 
 function NavGraph:addNode(tx, ty, x, y, kind, wallDir, surfaceY)
@@ -143,7 +167,9 @@ function NavGraph:bake()
     end
 
     -- 3. Air nodes on a coarse grid + ledge overhangs for flying and aerial pathing
+    local yieldFn = self.yieldFn
     for ty = 2, tm.rows - 2 do
+        if yieldFn then yieldFn() end
         for tx = 2, tm.cols - 1 do
             local key = tx .. "," .. ty
             if not occupied[key] then
@@ -167,6 +193,7 @@ function NavGraph:bake()
 
     -- 4. Walk, Step-Up, Hop, and Drop edges between ground nodes in adjacent columns
     for _, node in ipairs(self.nodes) do
+        if yieldFn then yieldFn() end
         if node.kind == "ground" then
             local tx = node.tx
             for _, dir in ipairs({ -1, 1 }) do
@@ -244,6 +271,7 @@ function NavGraph:bake()
     -- 5. Jump, Double-Jump, Wall-Jump, and Fly edges
     local numNodes = #self.nodes
     for i = 1, numNodes do
+        if yieldFn then yieldFn() end
         local a = self.nodes[i]
         for j = 1, numNodes do
             if i ~= j then
@@ -465,9 +493,25 @@ end
 function NavGraph:findNearestNode(x, y, movementId, preferGround)
     local bestNode = nil
     local bestScore = math.huge
+    -- Score = distance + 220 without line of sight + 24 for wall nodes. Every
+    -- candidate scores at most d + wall + 220, so the best is <= the smallest
+    -- such bound; nodes whose d + wall already exceeds it cannot win. Skipping
+    -- them avoids one long LOS raycast per node in the graph, with the same
+    -- result (including first-in-order tie breaks).
+    local bound = math.huge
+    for _, node in ipairs(self.nodes) do
+        if self:isNodeValidForMovement(node, movementId)
+           and ((not preferGround) or node.kind == "ground" or node.kind == "platform") then
+            local ub = dist(x, y, node.x, node.y) + 220 + ((node.kind == "wall") and 24 or 0)
+            if ub < bound then
+                bound = ub
+            end
+        end
+    end
     for _, node in ipairs(self.nodes) do
         if self:isNodeValidForMovement(node, movementId) then
-            if (not preferGround) or node.kind == "ground" or node.kind == "platform" then
+            if ((not preferGround) or node.kind == "ground" or node.kind == "platform")
+               and dist(x, y, node.x, node.y) + ((node.kind == "wall") and 24 or 0) <= bound then
                 local d = dist(x, y, node.x, node.y)
                 local score = d
                 if not Collision.hasLineOfSight(self.tilemap, x, y, node.x, node.y) then
@@ -489,6 +533,51 @@ function NavGraph:findNearestNode(x, y, movementId, preferGround)
     return bestNode
 end
 
+-- Binary min-heap of (dist, id) pairs, ordered by dist then id: pops nodes in
+-- exactly the order a linear "lowest dist, then lowest index" scan would.
+local function heapLess(hd, hi, a, b)
+    local da, db = hd[a], hd[b]
+    return da < db or (da == db and hi[a] < hi[b])
+end
+
+local function heapPush(hd, hi, n, d, id)
+    n = n + 1
+    hd[n], hi[n] = d, id
+    local c = n
+    while c > 1 do
+        local p = math.floor(c / 2)
+        if heapLess(hd, hi, c, p) then
+            hd[c], hd[p] = hd[p], hd[c]
+            hi[c], hi[p] = hi[p], hi[c]
+            c = p
+        else
+            break
+        end
+    end
+    return n
+end
+
+local function heapPop(hd, hi, n)
+    local d, id = hd[1], hi[1]
+    hd[1], hi[1] = hd[n], hi[n]
+    hd[n], hi[n] = nil, nil
+    n = n - 1
+    local p = 1
+    while true do
+        local l, r = p * 2, p * 2 + 1
+        local m = p
+        if l <= n and heapLess(hd, hi, l, m) then m = l end
+        if r <= n and heapLess(hd, hi, r, m) then m = r end
+        if m == p then
+            break
+        end
+        hd[m], hd[p] = hd[p], hd[m]
+        hi[m], hi[p] = hi[p], hi[m]
+        p = m
+    end
+    return d, id, n
+end
+
 function NavGraph:computeDistancesFrom(startId, movementId, avoid)
     local distMap = {}
     local prevEdge = {}
@@ -498,18 +587,12 @@ function NavGraph:computeDistancesFrom(startId, movementId, avoid)
     end
     distMap[startId] = 0
 
-    for _ = 1, #self.nodes do
-        local u = nil
-        local bestD = math.huge
-        for i = 1, #self.nodes do
-            if not visited[i] and distMap[i] < bestD then
-                bestD = distMap[i]
-                u = i
-            end
-        end
-        if not u then
-            break
-        end
+    local hd, hi, hn = {}, {}, 0
+    hn = heapPush(hd, hi, hn, 0, startId)
+    while hn > 0 do
+        local d, u
+        d, u, hn = heapPop(hd, hi, hn)
+        if not visited[u] and d == distMap[u] then
         visited[u] = true
 
         for _, edge in ipairs(self:neighbors(u)) do
@@ -520,8 +603,12 @@ function NavGraph:computeDistancesFrom(startId, movementId, avoid)
                 if alt < distMap[v] then
                     distMap[v] = alt
                     prevEdge[v] = edge
+                    if not visited[v] then
+                        hn = heapPush(hd, hi, hn, alt, v)
+                    end
                 end
             end
+        end
         end
     end
 

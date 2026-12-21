@@ -1,7 +1,7 @@
 local Archetypes = require("src.archetypes")
 local Tilemap = require("src.tilemap")
 local Collision = require("src.collision")
-local NavGraph = require("src.navgraph")
+local NavCache = require("src.navcache")
 local Platforms = require("src.platforms")
 local Hazards = require("src.hazards")
 local Actor = require("src.actor")
@@ -31,7 +31,11 @@ function Sim.new(data, opts)
     self.hazards = Hazards.new(setup.hazardConfigs)
     self.hazards:syncSolids(self.tilemap)
     self.navgraphDirty = false
-    self.navgraph = NavGraph.new(self.tilemap, self.platforms)
+    self.navCache = NavCache.new(self.tilemap, self.platforms)
+    self.navgraph = self.navCache:get()
+    -- Seconds per step spent pre-baking nav graphs for nearby gate layouts
+    -- (main.lua does this every frame; headless runs default to off).
+    self.navPrebakeBudget = opts.navPrebakeBudget or 0
     self.combat = Combat.new()
     self.bark = Bark.new()
     self.lure = Lure.new(setup.lureConfig)
@@ -82,13 +86,17 @@ function Sim.new(data, opts)
     })
     self.objective:bind(self.player, self.enemies, self.tilemap, self.platforms, self.navgraph)
 
+    if self.navPrebakeBudget > 0 then
+        self.navCache:prebake(self.hazards, NavCache.START_BUDGET)
+    end
+
     self.time = 0
     self.elapsed = 0
     return self
 end
 
 function Sim:rebuildNavgraph()
-    self.navgraph = NavGraph.new(self.tilemap, self.platforms)
+    self.navgraph = self.navCache:get()
     self.navgraphDirty = false
     for _, enemy in ipairs(self.enemies) do
         if enemy.ai then
@@ -106,9 +114,10 @@ function Sim:step(dt, intent)
     self.elapsed = self.elapsed + dt
 
     if intent.interact and self.player.alive then
+        -- Nav geometry only changes when a gate moves; refreshChannels flags
+        -- that via consumeGeometryChanged below.
         if self.hazards:interact(self.player) then
             self.hazards:syncSolids(self.tilemap)
-            self.navgraphDirty = true
         end
     end
 
@@ -165,6 +174,9 @@ function Sim:step(dt, intent)
 
     self.combat:update(dt, self.tilemap, self.actors)
     self.objective:update(dt, self.actors, self.tilemap, self.platforms, self.hazards)
+    if self.navPrebakeBudget > 0 then
+        self.navCache:prebake(self.hazards, self.navPrebakeBudget)
+    end
 end
 
 return Sim

@@ -1,7 +1,7 @@
 local Archetypes = require("src.archetypes")
 local Tilemap = require("src.tilemap")
 local Collision = require("src.collision")
-local NavGraph = require("src.navgraph")
+local NavCache = require("src.navcache")
 local Combat = require("src.combat")
 local Actor = require("src.actor")
 local AI = require("src.ai")
@@ -59,6 +59,8 @@ local autoSpeed = 1
 local BTN_SETUP = { x = 1176, y = 4, w = 96, h = 24 }
 
 local navgraphDirty = false
+local navCache -- per-gate-layout nav graph cache (src/navcache.lua)
+local NAV_PREBAKE_BUDGET = 0.002 -- seconds per frame
 
 local camX, camY = 0, 0
 local CAMERA_STIFFNESS = 7.0
@@ -110,12 +112,13 @@ local function refreshGeometryFromSetup()
         hazards:syncSolids(tilemap)
     end
     decor = Decor.new(setup.decorConfigs, tilemap.width, tilemap.height)
+    navCache = NavCache.new(tilemap, platforms)
     navgraphDirty = true
 end
 
 local function ensureNavgraph()
     if navgraphDirty then
-        navgraph = NavGraph.new(tilemap, platforms)
+        navgraph = navCache:get()
         navgraphDirty = false
         for _, enemy in ipairs(enemies or {}) do
             if enemy.ai then
@@ -219,6 +222,9 @@ local function startLevelFromSetup()
     end
     navgraphDirty = true
     ensureNavgraph()
+    if navCache and hazards then
+        navCache:prebake(hazards, NavCache.START_BUDGET)
+    end
     bark = Bark.new()
     lure = Lure.new(setup.lureConfig)
     actors = {}
@@ -506,7 +512,6 @@ function love.keypressed(key)
         if hazards and player and player.alive then
             if hazards:interact(player) then
                 hazards:syncSolids(tilemap)
-                navgraphDirty = true
             end
         end
     elseif key == "[" then
@@ -673,7 +678,6 @@ local function updateGame(dt)
         if autoIntent.interact and player.alive and hazards then
             if hazards:interact(player) then
                 hazards:syncSolids(tilemap)
-                navgraphDirty = true
             end
         end
         autoElapsed = autoElapsed + dt
@@ -774,6 +778,13 @@ local function updateGame(dt)
 
     -- 6. Smooth follow camera
     updateCamera(dt)
+
+    -- 7. Spend a small slice pre-baking nav graphs for the gate layouts one
+    -- channel flip away, so lever pulls / plate presses / net captures that
+    -- move a gate swap graphs instead of stalling a frame on a full rebake.
+    if navCache and hazards and not navgraphDirty then
+        navCache:prebake(hazards, NAV_PREBAKE_BUDGET)
+    end
 
     if autoRunAll and autoPlay then
         if not autoRunLevelDone then

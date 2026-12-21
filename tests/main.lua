@@ -1491,6 +1491,177 @@ test("a loose bone buried under a netted body is squeezed out", function()
     expect(math.abs(b.x - gunner.x) < 120, "the bone should land right beside the netted body")
 end)
 
+-- Structural fingerprint of a nav graph: nodes, static and live edges in order.
+local function navFingerprint(g)
+    local parts = {}
+    for _, n in ipairs(g.nodes) do
+        parts[#parts + 1] = string.format("%d:%s:%.2f,%.2f", n.id, n.kind, n.x, n.y)
+    end
+    for id = 1, #g.nodes do
+        for _, e in ipairs(g.adj[id] or {}) do
+            parts[#parts + 1] = string.format("%d>%d:%s:%.4f", e.from, e.to, e.type, e.cost)
+        end
+        for _, e in ipairs(g.dynamicAdj[id] or {}) do
+            parts[#parts + 1] = string.format("d%d>%d:%s:%.4f", e.from, e.to, e.type, e.cost)
+        end
+    end
+    return table.concat(parts, "\n")
+end
+
+local function netPlateGateData()
+    return flatLevelData(30, {
+        { archetype = "walk_melee", tx = 10, ty = 13, guard = true, anchored = true,
+          stats = { maxHp = 900, moveSpeed = 165, damage = 10, cooldown = 0.8 },
+          patrol = { tx1 = 10, ty1 = 13, tx2 = 10, ty2 = 13, aggro = 100, aggroCooldown = 8 } },
+        { archetype = "walk_melee", tx = 24, ty = 13, stats = { maxHp = 75, moveSpeed = 175, damage = 12, cooldown = 0.7 } },
+    }, {
+        { kind = "net", x = 304, y = 380, w = 80, h = 80, channel = "A" },
+        { kind = "plate", x = 304, y = 410, w = 64, h = 12, channel = "A" },
+        { kind = "gate", x = 720, y = 368, w = 32, h = 96, channel = "A" },
+        -- Lever on B drives only a second net: no gate, so no nav change.
+        { kind = "lever", x = 112, y = 400, w = 24, h = 32, channel = "B" },
+        { kind = "net", x = 560, y = 380, w = 80, h = 80, channel = "B" },
+    }, { carrierIndex = 2 })
+end
+
+test("netting a guard onto a gate plate swaps in a pre-baked nav graph (no frame-time rebake)", function()
+    -- Without pre-baking, the capture opens the gate and forces a full
+    -- synchronous NavGraph bake in that frame (the net-capture hitch).
+    love.math.setRandomSeed(3)
+    local cold = Sim.new(netPlateGateData())
+    cold:step(1 / 60, { moveX = 0, moveY = 0 })
+    expect(cold.enemies[1].captured == true, "guard should be netted on the plate")
+    expect(findHazard(cold, "gate", "A").open == true, "captured guard should open gate A")
+    expect(cold.navCache.stats.bakes == 2, "without pre-bake the gate flip costs a second full bake")
+
+    love.math.setRandomSeed(3)
+    local sim = Sim.new(netPlateGateData(), { navPrebakeBudget = 0.002 })
+    expect(sim.navCache:pendingJobs() == 0, "level-start pre-bake should finish on a small level")
+    local before = sim.navgraph
+    sim:step(1 / 60, { moveX = 0, moveY = 0 })
+    expect(sim.enemies[1].captured == true, "guard should be netted on the plate")
+    expect(findHazard(sim, "gate", "A").open == true, "captured guard should open gate A")
+    expect(sim.navgraph ~= before, "opening the gate should switch nav graphs")
+    expect(sim.navCache.stats.bakes == 1, "gate flip should be served from the pre-baked cache, got "
+        .. sim.navCache.stats.bakes .. " synchronous bakes")
+    expect(navFingerprint(sim.navgraph) == navFingerprint(NavGraph.new(sim.tilemap, sim.platforms)),
+        "cached graph must match a fresh bake of the open-gate layout")
+end)
+
+test("levers on channels that drive no gate do not rebuild the nav graph", function()
+    love.math.setRandomSeed(3)
+    local data = netPlateGateData()
+    data.enemySpawns[1].tx = 14 -- off the plate: gate A stays shut
+    data.enemySpawns[1].patrol = { tx1 = 14, ty1 = 13, tx2 = 14, ty2 = 13, aggro = 60, aggroCooldown = 8 }
+    local sim = Sim.new(data)
+    local graph = sim.navgraph
+    local rebuilds = 0
+    local orig = sim.rebuildNavgraph
+    sim.rebuildNavgraph = function(s) rebuilds = rebuilds + 1; return orig(s) end
+    sim:step(1 / 60, { moveX = 0, moveY = 0, interact = true })
+    expect(sim.hazards.latched.B == true, "lever B should latch")
+    expect(rebuilds == 0, "a lever that moves no gate should not rebuild the nav graph")
+    expect(sim.navgraph == graph, "nav graph should be untouched")
+    expect(findHazard(sim, "gate", "A").open == false, "gate A should still be shut")
+end)
+
+test("nav cache returns graphs identical to a fresh bake for every one-flip gate layout", function()
+    local checked = 0
+    for _, entry in ipairs(Levels.builtinEntries()) do
+        love.math.setRandomSeed(1)
+        local sim = Sim.new(entry.data)
+        local chans = sim.hazards:gateChannels()
+        if #chans > 0 then
+            sim.navCache:prebake(sim.hazards, 10) -- finish every neighbour layout
+            local base = sim.navgraph
+            local baseFp = navFingerprint(base)
+            for _, ch in ipairs(chans) do
+                sim.hazards:toggleChannel(ch)
+                sim.hazards:syncSolids(sim.tilemap)
+                local g = sim.navCache:get()
+                expect(navFingerprint(g) == navFingerprint(NavGraph.new(sim.tilemap, sim.platforms)),
+                    entry.id .. ": cached graph for channel " .. ch .. " differs from a fresh bake")
+                sim.hazards:toggleChannel(ch)
+                sim.hazards:syncSolids(sim.tilemap)
+                local back = sim.navCache:get()
+                expect(back == base, entry.id .. ": flipping " .. ch .. " back should reuse the cached graph")
+                expect(navFingerprint(back) == baseFp, entry.id .. ": reused graph changed")
+                checked = checked + 1
+            end
+            expect(sim.navCache.stats.bakes == 1, entry.id .. ": pre-baked flips should not bake synchronously")
+        end
+    end
+    expect(checked >= 10, "expected several built-in levels with gates")
+end)
+
+test("nav queries match brute-force reference (nearest node, Dijkstra)", function()
+    -- Reference implementations: the original exhaustive versions.
+    local function refNearest(g, x, y, mv, preferGround)
+        local best, bestScore = nil, math.huge
+        for _, node in ipairs(g.nodes) do
+            if g:isNodeValidForMovement(node, mv)
+               and ((not preferGround) or node.kind == "ground" or node.kind == "platform") then
+                local score = dist(x, y, node.x, node.y)
+                if not Collision.hasLineOfSight(g.tilemap, x, y, node.x, node.y) then
+                    score = score + 220
+                end
+                if node.kind == "wall" then
+                    score = score + 24
+                end
+                if score < bestScore then
+                    bestScore, best = score, node
+                end
+            end
+        end
+        if not best and preferGround then
+            return refNearest(g, x, y, mv, false)
+        end
+        return best
+    end
+    local function refDijkstra(g, s, mv)
+        local d, prev, seen = {}, {}, {}
+        for i = 1, #g.nodes do d[i] = math.huge end
+        d[s] = 0
+        for _ = 1, #g.nodes do
+            local u, bd = nil, math.huge
+            for i = 1, #g.nodes do
+                if not seen[i] and d[i] < bd then bd, u = d[i], i end
+            end
+            if not u then break end
+            seen[u] = true
+            for _, e in ipairs(g:neighbors(u)) do
+                if NavGraph.canTraverseEdge(e.type, mv) and d[u] + e.cost < d[e.to] then
+                    d[e.to] = d[u] + e.cost
+                    prev[e.to] = e
+                end
+            end
+        end
+        return d, prev
+    end
+    local rng = love.math.newRandomGenerator(11)
+    for _, id in ipairs({ "showcase_backyard_heist", "zoo_traversal", "traversal_canopy" }) do
+        local sim = Sim.new(Levels.builtinData(id))
+        local g = sim.navgraph
+        local W, H = sim.tilemap.cols * sim.tilemap.tileSize, sim.tilemap.rows * sim.tilemap.tileSize
+        for _ = 1, 40 do
+            local x, y = rng:random() * W, rng:random() * H
+            for _, mv in ipairs({ "walk", "walk_jump", "fly" }) do
+                for _, pg in ipairs({ false, true }) do
+                    expect(g:findNearestNode(x, y, mv, pg) == refNearest(g, x, y, mv, pg),
+                        string.format("%s nearest node mismatch at %.0f,%.0f %s", id, x, y, mv))
+                end
+                local s = g:findNearestNode(x, y, mv, false)
+                local da, pa = g:computeDistancesFrom(s.id, mv)
+                local db, pb = refDijkstra(g, s.id, mv)
+                for i = 1, #g.nodes do
+                    expect(da[i] == db[i] and pa[i] == pb[i],
+                        string.format("%s Dijkstra mismatch from %d at node %d", id, s.id, i))
+                end
+            end
+        end
+    end
+end)
+
 test("built-in levels are winnable by an automated playthrough", function()
     local entries = Levels.builtinEntries()
     expect(#entries >= 6, "expected all built-in levels")
