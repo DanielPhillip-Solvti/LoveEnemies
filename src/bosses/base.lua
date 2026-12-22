@@ -1,7 +1,7 @@
 -- Rules every boss shares: puff, rounds, retreating, being worn out, netted and
 -- furious. A kind (src/bosses/<id>.lua) inherits from this and adds its own
--- attack states. A boss stands in for an enemy's `ai`, uses no nav graph and no
--- random numbers.
+-- attack states. A boss stands in for an enemy's `ai` and uses no nav graph. Its
+-- choice of attack and pauses are random; what an attack does never is.
 local Collision = require("src.collision")
 local Combat = require("src.combat")
 
@@ -29,6 +29,129 @@ end
 function Boss:setState(state)
     self.state = state
     self.timer = 0
+    self.wait = nil
+end
+
+---------------------------------------------------------------------------
+-- Variety and pace
+
+-- Next attack from a shuffled bag of the round's `moves`. Every bag holds the
+-- signature attack (moves[1]), so the way to tire it always comes round again,
+-- and a round opens with it so the lesson is seen first.
+-- Returns the move and whether it is that opener.
+function Boss:drawMove()
+    local moves = (self.enraged and self.def.enraged or self:roundDef()).moves
+    local key = self.enraged and "enraged" or self.round
+    local opener = self.bagKey ~= key
+    if opener or #self.bag == 0 then
+        self.bagKey = key
+        self.bag = {}
+        for i = opener and 2 or 1, #moves do
+            table.insert(self.bag, love.math.random(#self.bag + 1), moves[i])
+        end
+        -- The next one is taken from the end: no special attack twice running.
+        if #self.bag > 1 and self.bag[#self.bag] == self.move and self.move ~= moves[1] then
+            self.bag[1], self.bag[#self.bag] = self.bag[#self.bag], self.bag[1]
+        end
+        if opener then
+            -- Something special comes second, so no round is over before it shows.
+            for i, move in ipairs(self.bag) do
+                if move ~= moves[1] then
+                    self.bag[i], self.bag[#self.bag] = self.bag[#self.bag], move
+                    break
+                end
+            end
+            return moves[1], true
+        end
+    end
+    return table.remove(self.bag), false
+end
+
+-- 0 when fresh, 1 when nearly worn out (or late in the chase home).
+function Boss:heat()
+    if self.enraged then
+        return math.min(1, (self.chaseTime or 0) / self.def.enraged.heatTime)
+    end
+    local max = self:maxPuff()
+    return max > 1 and math.min(1, (max - self.puff) / (max - 1)) or 0
+end
+
+-- Scales a pause: hotter bosses wait less.
+function Boss:pace(seconds)
+    return seconds * (1 - 0.45 * self:heat())
+end
+
+Boss.MIN_WINDUP = 0.6 -- however angry it gets, every attack can be read
+function Boss:windup(seconds)
+    return math.max(Boss.MIN_WINDUP, seconds * (1 - 0.2 * self:heat()))
+end
+
+-- The pause before its next attack: uneven, so it cannot be timed by rote.
+function Boss:prowled()
+    self.wait = self.wait or self:pace(self:roundDef().prowlTime) * (0.7 + 0.6 * love.math.random())
+    return self.timer >= self.wait
+end
+
+-- How many extra attacks follow straight on, in rounds that chain them.
+function Boss:rollChain(opener)
+    if self.enraged or not self:roundDef().double then
+        return 0
+    end
+    return opener and 1 or love.math.random(1, 2)
+end
+
+---------------------------------------------------------------------------
+-- Shockwaves: low ripples along the ground, to be jumped
+
+-- Stumps stop a wave, so they are cover.
+local function waveBlocked(tilemap, x, floorY)
+    return Collision.overlapsSolid(tilemap, x, floorY - 14, 4, 8)
+end
+
+function Boss:spawnWaves(x, floorY, offset)
+    for _, dir in ipairs({ -1, 1 }) do
+        self.waves[#self.waves + 1] = { x = x + dir * offset, y = floorY, dir = dir, left = self.def.wave.reach }
+    end
+end
+
+function Boss:updateWaves(dt, player, tilemap)
+    local w = self.def.wave
+    for i = #self.waves, 1, -1 do
+        local wave = self.waves[i]
+        local step = w.speed * dt
+        wave.x = wave.x + wave.dir * step
+        wave.left = wave.left - step
+        if player.alive and not wave.hit and math.abs(player.x - wave.x) < 10 + player.halfW
+           and player.y + player.halfH > wave.y - w.height and player.y < wave.y then
+            wave.hit = true
+            Combat.applyDamage(player, w.damage, wave.dir, -0.7, w.knockback)
+        end
+        if wave.left <= 0 or waveBlocked(tilemap, wave.x, wave.y) then
+            table.remove(self.waves, i)
+        end
+    end
+end
+
+function Boss:drawWaves()
+    for _, wave in ipairs(self.waves) do
+        local h = self.def.wave.height
+        love.graphics.setColor(1.0, 0.72, 0.30, 0.9)
+        love.graphics.polygon("fill", wave.x - 12, wave.y, wave.x + 12, wave.y, wave.x + wave.dir * 6, wave.y - h)
+    end
+end
+
+-- The tell for waves: a low band along the ground on both sides.
+function Boss:drawWaveZone(x, floorY, progress)
+    local w = self.def.wave
+    local ends = {}
+    for i, dir in ipairs({ -1, 1 }) do
+        local d = 0
+        while d < w.reach and not waveBlocked(self.tilemap, x + dir * d, floorY) do
+            d = d + 8
+        end
+        ends[i] = x + dir * math.min(d, w.reach)
+    end
+    self.drawZone(ends[1], floorY - w.height, ends[2] - ends[1], w.height, progress)
 end
 
 function Boss:roundDef()
@@ -48,18 +171,22 @@ function Boss:describe()
 end
 
 -- Shared hints; kinds answer for their own rounds in roundHint/enragedHint.
+Boss.MOVE_HINTS = {} -- shown while winding up a special attack
+
 function Boss:hint()
     local st = self.state
     if st == "NETTED" then
         return "the net won't hold for long: grab the bone and run home"
     elseif self.enraged then
-        return self:enragedHint()
+        return st == "WINDUP" and self.MOVE_HINTS[self.move] or self:enragedHint()
     elseif st == "WORN" then
         return "worn out! " .. self.netHint
     elseif st == "DIZZY" then
         return "dizzy: hit it or bark to tire it further"
     elseif st == "RETREAT" then
         return "it's falling back: follow it"
+    elseif st == "WINDUP" and self.MOVE_HINTS[self.move] then
+        return self.MOVE_HINTS[self.move]
     end
     return self:roundHint()
 end
@@ -73,6 +200,7 @@ function Boss:setCarrier(flag)
     elseif flag and self.enraged then
         -- It got the bone back: one puff left, back to the last area.
         self.enraged = false
+        self.chaseTime = 0
         self.round = #self.def.rounds
         self.puff = 1
         self:setState("RETREAT")
@@ -259,15 +387,20 @@ function STATES.NETTED(self)
 end
 
 -- Same signature as AI:update (plus hazards) so the enemy loop does not need to know.
-function Boss:update(dt, player, enemies, tilemap, _, objective, _, lure, hazards)
+function Boss:update(dt, player, enemies, tilemap, combat, objective, _, lure, hazards)
     local e = self.enemy
     e.hp = e.maxHp -- a boss is tired out and netted, never shot down
     self.timer = self.timer + dt
     self.hazards = hazards
-    self.playerX = player.x
+    self.tilemap = tilemap
+    self.playerX, self.playerY = player.x, player.y
+    if self.enraged then
+        self.chaseTime = (self.chaseTime or 0) + dt
+    end
     local intent = self.STATES[self.state](self, {
-        dt = dt, player = player, enemies = enemies, tilemap = tilemap, objective = objective, lure = lure,
+        dt = dt, player = player, enemies = enemies, tilemap = tilemap, objective = objective, lure = lure, combat = combat,
     })
+    self:updateWaves(dt, player, tilemap)
     e.netProof = self.state ~= "WORN"
     self:afterState(dt)
     self.lastVx, self.lastVy = e.vx, e.vy

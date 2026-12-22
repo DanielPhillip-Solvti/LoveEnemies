@@ -8,6 +8,11 @@ local sign = Boss.sign
 
 Leaper.netHint = "shoot the bell to drop the net on its lair"
 
+Leaper.MOVE_HINTS = {
+    skip = "crouching low: this leap is short and quick",
+    high = "a big one: it hangs in the air, then jump the shockwaves",
+}
+
 function Leaper:enragedHint()
     return "it's furious: keep moving, and let the springs throw it"
 end
@@ -57,6 +62,20 @@ function Leaper:onEcho()
     end
 end
 
+-- leap, skip (low and quick) or high (long hang time, lands with shockwaves).
+function Leaper:startMove(targetX, duration, chained)
+    local opener
+    self.move, opener = self:drawMove()
+    if not chained then
+        self.chain = self:rollChain(opener)
+    end
+    self:beginWindup(targetX, self:windup(duration), chained)
+end
+
+function Leaper:leapDef()
+    return self.def.leaps[self.move or "leap"]
+end
+
 function Leaper:beginWindup(targetX, duration, second)
     self.second = second == true
     self.targetX = self:clampTarget(targetX)
@@ -83,7 +102,7 @@ function Leaper:takeoff(player)
     self.dir = sign(self.targetX - e.x)
     self.groundY = e.y
     self.falling, self.shoved, self.hitPlayer = false, false, false
-    e.vy = -d.leapVy
+    e.vy = -self:leapDef().vy
     e.onGround = false
     self:setState("LEAP")
 end
@@ -101,10 +120,14 @@ end
 
 function Leaper:land(player)
     local d = self.def.slam
+    local leap = self:leapDef()
     local dx = player.x - self.enemy.x
     if player.alive and player.onGround and not self.hitPlayer
-       and math.abs(dx) <= d.radius and math.abs(player.y - self.enemy.y) <= 90 then
+       and math.abs(dx) <= leap.radius and math.abs(player.y - self.enemy.y) <= 90 then
         Combat.applyDamage(player, d.damage, sign(dx), -0.8, d.knockback)
+    end
+    if leap.waves then
+        self:spawnWaves(self.enemy.x, self.enemy.y + self.enemy.halfH, leap.radius)
     end
     self.excited = false
     self:setState("BRAKE")
@@ -119,9 +142,9 @@ function STATES.PROWL(self, ctx)
     end
     self.dir = sign(p.x - e.x)
     if e.onGround and self:noticeLure(ctx.lure) then
-        self:beginWindup(self.targetX, r.windup)
-    elseif e.onGround and self.timer >= r.prowlTime then
-        self:beginWindup(p.x, r.windup)
+        self:startMove(self.targetX, r.windup)
+    elseif e.onGround and self:prowled() then
+        self:startMove(p.x, r.windup)
     end
     return { moveX = 0 }
 end
@@ -174,8 +197,9 @@ function STATES.BRAKE(self, ctx)
         local r = self:roundDef()
         if self.enraged then
             self:setState("ENRAGED")
-        elseif r.double and not self.second and self:playerInReach(ctx.player) then
-            self:beginWindup(ctx.player.x, r.secondWindup, true)
+        elseif (self.chain or 0) > 0 and self:playerInReach(ctx.player) then
+            self.chain = self.chain - 1
+            self:startMove(ctx.player.x, r.secondWindup, true)
         else
             self:setState("PROWL")
         end
@@ -192,9 +216,9 @@ function STATES.ENRAGED(self, ctx)
     if not p.alive then
         return { moveX = 0 }
     end
-    if e.onGround and self.timer >= r.rest then
+    if e.onGround and self.timer >= self:pace(r.rest) then
         if self:noticeLure(ctx.lure) or math.abs(p.x - e.x) <= r.chargeRange then
-            self:beginWindup(self.excited and self.targetX or p.x, r.windup)
+            self:startMove(self.excited and self.targetX or p.x, r.windup)
             return { moveX = 0 }
         end
     end
@@ -215,8 +239,12 @@ function Leaper:draw()
     if self.state ~= "WINDUP" and self.state ~= "LEAP" then
         return
     end
-    local r = self.def.slam.radius
+    local leap = self:leapDef()
+    local r = leap.radius
     local floor = (self.state == "LEAP" and self.groundY or self.enemy.y) + self.enemy.halfH
+    if leap.waves then
+        self:drawWaveZone(self.targetX, floor, self.state == "LEAP" and 1 or self.timer / self.windupTime)
+    end
     self.drawZone(self.targetX - r, floor - 14, r * 2, 14, self.state == "LEAP" and 1 or self.timer / self.windupTime)
     self.drawZone(self.targetX - self.enemy.halfW, floor - self.enemy.size, self.enemy.size, self.enemy.size, 0)
 end

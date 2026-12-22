@@ -8,6 +8,11 @@ local sign = Boss.sign
 
 Swooper.netHint = "hold the plate down to drop the net: you, or a hedgehog and the toy"
 
+Swooper.MOVE_HINTS = {
+    drop = "it's diving straight down: step aside, or leave a hedgehog under it",
+    feathers = "feathers: keep moving, or jump between them",
+}
+
 function Swooper:enragedHint()
     return "it's furious: jump its swoops, or let it hit a stump"
 end
@@ -18,7 +23,7 @@ function Swooper:roundHint()
     elseif self.round == 2 then
         return "it looks first: leave the hedgehog behind, let it walk in after the lane is marked"
     end
-    return "it swoops twice and only looks once: use the second pass, or the toy"
+    return "it chains swoops and only looks before the first: use a later pass, or the toy"
 end
 
 function Swooper:onAttach(tilemap)
@@ -110,6 +115,52 @@ function Swooper:markLane(player, duration, second)
     self:setState("WINDUP")
 end
 
+-- swoop: along a lane. drop: straight down. feathers: a fan of shots.
+function Swooper:startMove(ctx, duration, toy)
+    local p = ctx.player
+    local opener = true
+    self.move = "swoop"
+    if not toy then
+        self.move, opener = self:drawMove()
+    end
+    if self.move == "swoop" then
+        self.chain = self:rollChain(opener)
+        self:markLane(p, self:windup(duration))
+        -- It checks the lane as it picks it. The toy makes it forget to.
+        if not self.enraged and self:roundDef().looks and not toy and self:laneBlocked(ctx.enemies) then
+            self:setState("BRAKE")
+        end
+        return
+    end
+    self.chain = 0
+    self.windupTime = self:windup(duration)
+    self.dropX = self:dropTarget(p)
+    self.hitPlayer = false
+    self:setState("WINDUP")
+end
+
+function Swooper:dropTarget(player)
+    if self.enraged then
+        return player.x + player.vx * 0.5
+    end
+    local a = self:area()
+    return math.max(a.x1 + 40, math.min(a.x2 - 40, player.x))
+end
+
+function Swooper:throwFeathers(ctx)
+    local e, f, p = self.enemy, self.def.feathers, ctx.player
+    local aim = math.atan2(p.y - e.y, p.x - e.x)
+    for i = 1, f.count do
+        local a = aim + (i - (f.count + 1) * 0.5) * f.spread
+        local c, s = math.cos(a), math.sin(a)
+        ctx.combat.projectiles[#ctx.combat.projectiles + 1] = {
+            owner = e, team = e.team, x = e.x + c * e.halfW, y = e.y + s * e.halfW,
+            vx = c * f.speed, vy = s * f.speed, radius = 6, damage = f.damage, knockback = 120,
+            life = 2.5, color = { 1.0, 0.85, 0.45 }, alive = true,
+        }
+    end
+end
+
 function Swooper:tangle(ctx)
     local e = self.enemy
     for _, o in ipairs(self:helpers(ctx.enemies)) do
@@ -130,13 +181,8 @@ function STATES.PROWL(self, ctx)
         self.timer = 0
         return (self:goTo((a.x1 + a.x2) * 0.5, self.def.prowlSpeed))
     end
-    if self.timer >= r.prowlTime then
-        local toy = self:noticeLure(ctx.lure)
-        self:markLane(p, r.windup)
-        -- It checks the lane as it picks it. The toy makes it forget to.
-        if r.looks and not toy and self:laneBlocked(ctx.enemies) then
-            self:setState("BRAKE")
-        end
+    if self:prowled() then
+        self:startMove(ctx, r.windup, self:noticeLure(ctx.lure))
         return self:hold()
     end
     local side = sign(e.x - p.x)
@@ -147,11 +193,39 @@ function STATES.PROWL(self, ctx)
     return (self:goTo(x, self.def.prowlSpeed))
 end
 
-function STATES.WINDUP(self)
-    if self.timer >= self.windupTime then
-        self:setState("DIVE")
+function STATES.WINDUP(self, ctx)
+    local left = self.windupTime - self.timer
+    if self.move == "drop" then
+        -- Follows from above, then fixes on a spot with fair warning.
+        if left > Boss.MIN_WINDUP * 0.75 then
+            self.dropX = self:dropTarget(ctx.player)
+        elseif left <= 0 then
+            self:setState("DROP")
+        end
+        return (self:flyTo(self.dropX, self.floorY - self.def.hoverHeight, 900))
+    elseif left <= 0 then
+        if self.move == "feathers" then
+            self:throwFeathers(ctx)
+            self:setState("BRAKE")
+        else
+            self:setState("DIVE")
+        end
     end
     return self:hold()
+end
+
+-- Straight down. It sits stunned on the ground for a moment if it misses.
+function STATES.DROP(self, ctx)
+    self:strike(ctx.player)
+    if self:tangle(ctx) then
+        return self:hold()
+    end
+    local intent, arrived = self:flyTo(self.dropX, self.floorY - self.enemy.halfH - 1, self.def.dropSpeed)
+    if arrived or self.timer > 0.8 then
+        self:setState("BRAKE")
+        return self:hold()
+    end
+    return intent
 end
 
 function STATES.DIVE(self, ctx)
@@ -185,8 +259,9 @@ function STATES.CHARGE(self, ctx)
         local r = self:roundDef()
         if self.enraged then
             self:setState("ENRAGED")
-        elseif r.double and not self.second and self:playerInReach(ctx.player) then
-            self:markLane(ctx.player, r.secondWindup, true)
+        elseif (self.chain or 0) > 0 and self:playerInReach(ctx.player) then
+            self.chain = self.chain - 1
+            self:markLane(ctx.player, self:windup(r.secondWindup), true)
         else
             self:setState("BRAKE")
         end
@@ -197,7 +272,7 @@ end
 
 function STATES.BRAKE(self)
     if self.timer >= self.def.brakeTime then
-        self:setState("PROWL")
+        self:setState(self.enraged and "ENRAGED" or "PROWL")
     end
     return self:hold()
 end
@@ -218,19 +293,33 @@ function STATES.ENRAGED(self, ctx)
     if not p.alive then
         return self:hold()
     end
-    if self.timer >= r.rest and (math.abs(p.x - e.x) <= r.chargeRange or self:noticeLure(ctx.lure)) then
-        self:markLane(p, r.windup)
-        return self:hold()
+    if self.timer >= self:pace(r.rest) then
+        local toy = self:noticeLure(ctx.lure)
+        if toy or math.abs(p.x - e.x) <= r.chargeRange then
+            self:startMove(ctx, r.windup, toy)
+            return self:hold()
+        end
     end
     return (self:goTo(p.x - sign(p.x - e.x) * 200, r.runSpeed))
 end
 
 function Swooper:draw()
     local st = self.state
-    if st ~= "WINDUP" and st ~= "DIVE" and st ~= "CHARGE" then
+    local e = self.enemy
+    if (st == "WINDUP" or st == "DROP") and self.move == "drop" then
+        self.drawZone(self.dropX - e.halfW, e.y, e.size, self.floorY - e.y, st == "DROP" and 1 or self.timer / self.windupTime)
+        return
+    elseif st == "WINDUP" and self.move == "feathers" then
+        local f, aim = self.def.feathers, math.atan2(self.playerY - e.y, self.playerX - e.x)
+        love.graphics.setColor(1.0, 0.85, 0.45, 0.3 + 0.6 * self.timer / self.windupTime)
+        for i = 1, f.count do
+            local a = aim + (i - (f.count + 1) * 0.5) * f.spread
+            love.graphics.line(e.x, e.y, e.x + math.cos(a) * 130, e.y + math.sin(a) * 130)
+        end
+        return
+    elseif st ~= "WINDUP" and st ~= "DIVE" and st ~= "CHARGE" then
         return
     end
-    local e = self.enemy
     local x1, x2 = math.min(self.laneX0, self.laneX1), math.max(self.laneX0, self.laneX1)
     self.drawZone(x1 - e.halfW, self.laneY - e.halfH, x2 - x1 + e.size, e.size, st == "WINDUP" and self.timer / self.windupTime or 0)
     if st ~= "CHARGE" then

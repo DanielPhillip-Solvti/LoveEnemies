@@ -136,6 +136,17 @@ Each boss asks one question, taught in round 1 and complicated twice:
 | **Burrower** | Where will it come up? | Pull the lever by the rumbling hole | Feints to another hole; bark at the bell | Strikes twice over three holes; shoot the bell | Bark at a bell |
 | **Swooper** | Who else is in the way? | Keep a hedgehog in its lane | Looks first: the hedgehog must arrive after it commits | Swoops twice and looks only once | Stand on the plate, or toy a hedgehog onto it |
 
+**Variety.** Each round mixes its signature attack (the one that can be turned against the boss) with specials that must simply be read and dodged. A round opens with the signature so the lesson is seen first, a special always comes second, and the signature keeps coming round so there is always a way to win.
+
+| Boss | Specials | How to tell them apart |
+|---|---|---|
+| **Charger** | *Stomp*: shockwaves both ways, jump them. *Lunge*: a false start, then the real charge | Low band along the ground; a short lane |
+| **Leaper** | *Skip*: low and quick. *High leap*: long hang time, lands with shockwaves. A spring catches any of them | Marker size; low band around the marker |
+| **Burrower** | *Ambush*: comes up under you and no lid stops it. *Quake*: a hole eruption with shockwaves; the lid still works. Zero to two feints | Rumble away from any hole; low band |
+| **Swooper** | *Drop*: straight down, and a hedgehog underneath still knocks it out. *Feathers*: a fan of three shots | A column; three lines |
+
+**Escalation.** Pauses shrink from round to round, again as puff drops within a round, and again as the chase home goes on. They vary by 30% either way so attacks cannot be timed by rote. Wind-ups shorten too, but never below 0.6s. Round 3 chains one or two extra attacks.
+
 The chase home changes too: the Charger runs you down, the Leaper lands ahead of you (springs still throw it), the Burrower comes up where you will be if you keep running, and the Swooper can be led into a stump.
 
 ## 7. Level Design Rules

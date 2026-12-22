@@ -11,6 +11,11 @@ local sign = Boss.sign
 
 Burrower.netHint = "it can't dig: bark at the lair bell to drop the net"
 
+Burrower.MOVE_HINTS = {
+    ambush = "it's right under you: no lid will stop it, so get clear",
+    quake = "shut the lid, or jump the shockwaves",
+}
+
 function Burrower:enragedHint()
     return "it's furious and digs up ahead of you: stop or double back"
 end
@@ -19,9 +24,9 @@ function Burrower:roundHint()
     if self.round == 1 then
         return "when a hole rumbles, pull its lever to shut the lid on it"
     elseif self.round == 2 then
-        return "it feints now: bark to ring the bell over the second hole"
+        return "it feints now: bark at the bell once it settles on a hole"
     end
-    return "it strikes twice: shoot the bell above the rumbling hole"
+    return "it chains strikes: shoot the bell above the rumbling hole"
 end
 
 function Burrower:onAttach()
@@ -79,12 +84,28 @@ function Burrower:rumble(x, duration)
     self:setState("WINDUP")
 end
 
+-- hole: from a lidded hole. quake: the same, with shockwaves. ambush: straight up
+-- under the player, with no lid to stop it.
+function Burrower:chooseMove()
+    local opener
+    self.move, opener = self:drawMove()
+    local ambush = self.move == "ambush"
+    self.chain = ambush and 0 or self:rollChain(opener)
+    self.feints = 0
+    if self:roundDef().feints and not ambush then
+        self.feints = opener and 1 or love.math.random(0, 2)
+    end
+end
+
 function Burrower:erupt(player)
     local d, e = self.def.charge, self.enemy
     self:surface(self.targetX)
     local dx = player.x - e.x
     if player.alive and math.abs(dx) <= d.radius and math.abs(player.y - e.y) <= d.height then
         Combat.applyDamage(player, d.damage, sign(dx), -1, d.knockback)
+    end
+    if self.move == "quake" then
+        self:spawnWaves(e.x, e.y + e.halfH, d.radius)
     end
     self:setState("BRAKE")
 end
@@ -101,16 +122,28 @@ function STATES.PROWL(self, ctx)
         self:tunnel((a.x1 + a.x2) * 0.5, self.def.tunnelSpeed, ctx.dt)
         return { moveX = 0 }
     end
+    if not self.move then
+        self:chooseMove()
+    end
     if self:noticeLure(ctx.lure) then
         self.excited = false
+        self.move = self.move == "ambush" and "hole" or self.move
         self.hole = self:pickHole(self.targetX)
+    end
+    if self.move == "ambush" then
+        local a = self:area()
+        local x = math.max(a.x1 + 40, math.min(a.x2 - 40, p.x))
+        if self:tunnel(x, self.def.tunnelSpeed, ctx.dt) and self:prowled() and self:clearAt(ctx.tilemap, x) then
+            self:rumble(x, self:windup(r.windup))
+        end
+        return { moveX = 0 }
     end
     if self.hole and self:lidShut(self.hole) then
         self.hole = nil -- shut too early: it notices and goes elsewhere
     end
     self.hole = self.hole or self:pickHole(p.x, self.avoid) or self:pickHole(p.x)
-    if self.hole and self:tunnel(self.hole.x, self.def.tunnelSpeed, ctx.dt) and self.timer >= r.prowlTime then
-        self:rumble(self.hole.x, self.second and r.secondWindup or r.windup)
+    if self.hole and self:tunnel(self.hole.x, self.def.tunnelSpeed, ctx.dt) and (self.second or self:prowled()) then
+        self:rumble(self.hole.x, self:windup(self.second and r.secondWindup or r.windup))
     end
     return { moveX = 0 }
 end
@@ -123,8 +156,8 @@ function STATES.WINDUP(self, ctx)
         end
         return { moveX = 0 }
     end
-    if r.feints and not self.feinted and self.timer >= self.windupTime * 0.6 then
-        self.feinted = true
+    if (self.feints or 0) > 0 and self.timer >= self.windupTime * 0.6 then
+        self.feints = self.feints - 1
         local other = self:pickHole(ctx.player.x, self.hole)
         if other then
             self.hole = other
@@ -133,9 +166,8 @@ function STATES.WINDUP(self, ctx)
         end
     end
     if self.timer >= self.windupTime then
-        self.feinted = false
-        if self:lidShut(self.hole) then
-            self.second, self.avoid = false, nil
+        if self.move ~= "ambush" and self:lidShut(self.hole) then
+            self.second, self.avoid, self.move = false, nil, nil
             self:surface(self.hole.x)
             self:crash(ctx.player)
         else
@@ -147,14 +179,15 @@ end
 
 function STATES.BRAKE(self)
     if self.timer >= self.def.brakeTime then
-        local r = self:roundDef()
-        self.second = not self.enraged and r.double == true and not self.second
+        self.second = not self.enraged and (self.chain or 0) > 0
         self.avoid = self.second and self.hole or nil
+        if self.second then
+            self.chain = self.chain - 1 -- follows without a pause
+        else
+            self.move = nil
+        end
         self:dig()
         self:setState(self.enraged and "ENRAGED" or "PROWL")
-        if self.second then
-            self.timer = r.prowlTime -- the second strike follows without a pause
-        end
     end
     return { moveX = 0 }
 end
@@ -163,7 +196,7 @@ function STATES.RETREAT(self, ctx)
     if not self.enemy.burrowed then
         self:dig()
     end
-    self.second, self.avoid, self.feinted = false, nil, false
+    self.second, self.avoid, self.move = false, nil, nil
     local a = self:area()
     if self:tunnel((a.x1 + a.x2) * 0.5, self.def.retreatSpeed, ctx.dt) then
         self:setState("PROWL")
@@ -186,10 +219,15 @@ function STATES.ENRAGED(self, ctx)
         self:dig()
     end
     if p.alive then
-        local ahead = p.x + p.vx * r.windup -- where you will be if you just keep running
+        if not self.move then
+            -- Usually where you will be if you just keep running, sometimes short of it.
+            self.move = self:drawMove()
+            self.lead = love.math.random() < 0.7 and 1 or 0.35
+        end
+        local ahead = p.x + p.vx * r.windup * self.lead
         local close = math.abs(ahead - self.tunnelX) <= r.chargeRange
         self:tunnel(ahead, r.runSpeed, ctx.dt)
-        if close and self.timer >= r.rest and self:clearAt(ctx.tilemap, ahead) then
+        if close and self.timer >= self:pace(r.rest) and self:clearAt(ctx.tilemap, ahead) then
             self.tunnelX = ahead
             self:rumble(ahead, r.windup)
         end
@@ -221,6 +259,9 @@ function Burrower:draw()
     end
     if self.state == "WINDUP" then
         local d = self.def.charge
+        if self.move == "quake" then
+            self:drawWaveZone(self.targetX, floor, self.timer / self.windupTime)
+        end
         self.drawZone(self.targetX - d.radius, floor - d.height, d.radius * 2, d.height, self.timer / self.windupTime)
     end
 end
