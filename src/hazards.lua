@@ -778,7 +778,7 @@ function Hazards:captureNets(actors)
             local x0, y0, x1, y1 = self:rectOf(h, 1)
             h.held = h.held or {}
             for _, a in ipairs(actors) do
-                if a.alive and a.team == "enemy" and not a.capturedNet
+                if a.alive and a.team == "enemy" and not a.capturedNet and not a.netProof
                    and (a.x + a.halfW) > x0 and (a.x - a.halfW) < x1
                    and (a.y + a.halfH) > y0 and (a.y - a.halfH) < y1 then
                     a.captured = true

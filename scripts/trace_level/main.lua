@@ -60,7 +60,7 @@ local function stateLine(sim, bot)
     local es = {}
     for i, e in ipairs(sim.enemies) do
         if e.alive then
-            es[#es + 1] = string.format("e%d(%.0f,%.0f %s%s%s)", i, e.x, e.y, e.ai and e.ai.state or "?",
+            es[#es + 1] = string.format("e%d(%.0f,%.0f %s%s%s)", i, e.x, e.y, e.boss and e.boss:describe() or e.ai and e.ai.state or "?",
                 e.captured and " CAUGHT" or "", obj.holder == e and " BONE" or "")
         else
             es[#es + 1] = string.format("e%d(dead)", i)

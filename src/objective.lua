@@ -57,6 +57,10 @@ function Objective.new(opts)
     self.deliveredAt = nil
 
     self._onDamaged = function(actor)
+        -- A boss keeps its grip until a net holds it.
+        if actor.gripsBone and not actor.captured then
+            return
+        end
         if self.state == "carried" and self.holder == actor then
             self:dropFrom(actor)
         end
@@ -445,7 +449,7 @@ function Objective:update(dt, actors, tilemap, platforms, hazards)
             for _, actor in ipairs(actors) do
                 -- Netted enemies cannot grab a bone (capturing a carrier drops it).
                 if actor ~= p and actor.alive and actor.ai and actor.team == "enemy" and not actor.hasBone
-                   and not actor.captured then
+                   and not actor.captured and not actor.burrowed and not actor.ignoresBone then
                     if Collision.aabbOverlap(b.x, b.y, b.halfW + 8, b.halfH + 8, actor.x, actor.y, actor.halfW, actor.halfH) then
                         local dx = actor.x - b.x
                         local dy = actor.y - b.y
@@ -576,6 +580,9 @@ function Objective:drawBoneAndCarrier()
 
     if self.state == "carried" and self.holder then
         local h = self.holder
+        if h.burrowed then
+            return
+        end
         local bob = math.sin(t * 4.0) * 1.5
         drawBoneShape(h.x, h.y - h.halfH - 13 + bob, 0.9, 1.0)
         if h == self.carrier then

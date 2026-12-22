@@ -6,6 +6,7 @@ local Platforms = require("src.platforms")
 local Hazards = require("src.hazards")
 local Decor = require("src.decor")
 local Objective = require("src.objective")
+local Boss = require("src.boss")
 local Lure = require("src.lure")
 local UI = require("src.ui")
 
@@ -402,6 +403,25 @@ local function normalizePatrol(p, tx, ty)
     }
 end
 
+-- Boss spawns carry the boss id plus its arena: areas and lair in tile columns.
+local function normalizeBoss(src)
+    if type(src) ~= "table" or not Boss.DEFS[src.id] or type(src.areas) ~= "table" or #src.areas == 0 then
+        return nil
+    end
+    local areas = {}
+    for i, a in ipairs(src.areas) do
+        areas[i] = { tx1 = numberOr(a.tx1, 1), tx2 = numberOr(a.tx2, 1) }
+    end
+    local holes
+    if type(src.holes) == "table" then
+        holes = {}
+        for i, h in ipairs(src.holes) do
+            holes[i] = { tx = numberOr(h.tx, 1), channel = tostring(h.channel or "A") }
+        end
+    end
+    return { id = src.id, areas = areas, lair = numberOr(src.lair, areas[#areas].tx2), holes = holes }
+end
+
 local function normalizeSpawn(sp)
     local def = sp and Archetypes.get(sp.archetype)
     if not def then
@@ -424,6 +444,8 @@ local function normalizeSpawn(sp)
         stats = stats,
         guard = sp.guard == true,
         anchored = sp.anchored == true,
+        ignoresBone = sp.ignoresBone == true,
+        boss = normalizeBoss(sp.boss),
         patrol = normalizePatrol(sp.patrol, tx, ty),
     }
 end
@@ -1288,6 +1310,8 @@ function Setup:toData()
             stats = stats,
             guard = sp.guard == true,
             anchored = sp.anchored == true,
+            ignoresBone = sp.ignoresBone == true,
+            boss = normalizeBoss(sp.boss),
             patrol = {
                 tx1 = patrol.tx1,
                 ty1 = patrol.ty1,

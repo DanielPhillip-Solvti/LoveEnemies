@@ -1662,6 +1662,423 @@ test("nav queries match brute-force reference (nearest node, Dijkstra)", functio
     end
 end)
 
+-- Boss level helpers: the real level and Sim, with the player pinned in place
+-- so each rule can be checked without a full fight.
+local function bossSim(id, seed)
+    love.math.setRandomSeed(seed or 7)
+    local sim = Sim.new(Levels.builtinData(id or "boss_charger"))
+    return sim, sim.enemies[1].boss, sim.enemies[1]
+end
+
+local function bossStep(sim, seconds, opts)
+    opts = opts or {}
+    for _ = 1, math.floor(seconds * 60 + 0.5) do
+        if opts.pinX then
+            sim.player.x, sim.player.y = opts.pinX, opts.pinY or 533
+            sim.player.vx, sim.player.vy = 0, 0
+            sim.player.hp = sim.player.maxHp
+        end
+        sim:step(1 / 60, opts.intent and opts.intent(sim) or nil)
+        if opts.stop and opts.stop(sim) then
+            return true
+        end
+    end
+    return false
+end
+
+local function bossRound(boss, round, x)
+    boss.round = round
+    boss.puff = boss:maxPuff()
+    boss.enemy.x = x
+    boss.tunnelX = boss.tunnelX and x
+    boss:setState("PROWL")
+end
+
+local function isState(name)
+    return function(sim)
+        return sim.enemies[1].boss.state == name
+    end
+end
+
+test("boss: a wall crash costs puff, an open-field miss does not, and the dizzy bonus counts once", function()
+    local sim, boss = bossSim()
+    -- Garden is x 448..1152. Standing mid-field leaves room to run past.
+    bossRound(boss, 1, 640)
+    expect(bossStep(sim, 6, { pinX = 860, pinY = 300, stop = isState("PROWL") }), "setup: should prowl")
+    boss:beginWindup(800, 0.6)
+    bossStep(sim, 4, { pinX = 800, pinY = 440, stop = isState("BRAKE") })
+    expect(boss.state == "BRAKE" and boss.puff == 2, "an open-field miss should cost nothing: " .. boss:describe())
+
+    bossRound(boss, 1, 800)
+    expect(bossStep(sim, 6, { pinX = 540, stop = isState("DIZZY") }), "charging a player by a stump should crash")
+    expect(boss.puff == 1, "a crash should cost one puff")
+    boss:provoke()
+    boss:provoke()
+    boss:reactToEcho()
+    expect(boss.puff == 0, "the dizzy bonus should cost exactly one more puff")
+end)
+
+test("boss: every charge follows its full wind-up", function()
+    local sim, boss = bossSim()
+    local windup, charges, prev = 0, 0, boss.state
+    for round = 1, 3 do
+        local a = boss.areas[round]
+        bossRound(boss, round, (a.x1 + a.x2) * 0.5)
+        for _ = 1, 60 * 12 do
+            bossStep(sim, 1 / 60, { pinX = a.x1 + 90 })
+            if boss.state == "WINDUP" then
+                windup = windup + 1 / 60
+            elseif boss.state == "CHARGE" and prev == "WINDUP" then
+                charges = charges + 1
+                expect(windup >= 0.58, string.format("round %d charged after only %.2fs", round, windup))
+            end
+            if boss.state ~= "WINDUP" then
+                windup = 0
+            end
+            prev = boss.state
+            boss.puff = boss:maxPuff()
+        end
+    end
+    expect(charges >= 6, "expected several charges, saw " .. charges)
+end)
+
+test("boss: shooting alone never shakes the bone loose or defeats it", function()
+    local sim, boss, e = bossSim()
+    for _ = 1, 400 do
+        Combat.applyDamage(e, 22, 1, 0, 130)
+        bossStep(sim, 1 / 60, { pinX = 200 })
+    end
+    expect(e.alive and sim.objective.holder == e, "the boss should still hold the bone")
+    expect(boss.round == 1 and boss.puff == 2, "shots outside a dizzy spell should not tire it")
+end)
+
+test("boss: from round 2 it brakes before walls, but a bark or the toy makes it crash", function()
+    -- Orchard is x 1216..2048.
+    local sim, boss = bossSim()
+    bossRound(boss, 2, 1500)
+    expect(bossStep(sim, 6, { pinX = 1290, stop = isState("BRAKE") }), "it should brake before the stump")
+    expect(boss.puff == 3 and boss.crashes == 0, "braking should not cost puff")
+
+    sim, boss = bossSim()
+    bossRound(boss, 2, 1500)
+    local held = false
+    local crashed = bossStep(sim, 6, { pinX = 1290, stop = isState("DIZZY"), intent = function()
+        held = boss.state == "CHARGE" and not boss.spooked and not held
+        return { barkHeld = held }
+    end })
+    expect(crashed and boss.puff == 2, "a bark mid-charge should make it crash")
+
+    sim, boss = bossSim()
+    bossRound(boss, 2, 1700)
+    local thrown = false
+    crashed = bossStep(sim, 6, { pinX = 1560, stop = isState("DIZZY"), intent = function()
+        local throw = not thrown
+        thrown = true
+        return { lurePressed = throw, aimX = 1260, aimY = 533 }
+    end })
+    expect(crashed and boss.puff == 2, "the toy by a stump should make it crash")
+end)
+
+test("boss: standing it against a wall without a run-up is not a free crash", function()
+    local sim, boss = bossSim()
+    bossRound(boss, 1, 480)
+    boss:beginWindup(400, 0.6)
+    bossStep(sim, 2, { pinX = 432, pinY = 458, stop = isState("BRAKE") })
+    expect(boss.state == "BRAKE" and boss.puff == 2, "a point-blank bump should be harmless: " .. boss:describe())
+end)
+
+test("boss: the net only holds it when worn out, lets go on time, and can be retried", function()
+    local sim, boss, e = bossSim()
+    bossRound(boss, 3, 3088)
+    sim.hazards:setChannelPulse("A", 1)
+    bossStep(sim, 0.5, { pinX = 2850 })
+    expect(not e.captured, "a healthy boss should rip through the net")
+
+    -- Miss the window entirely: it recovers with one puff.
+    boss.puff, boss.restTime = 0, 0
+    boss:setState("WORN")
+    expect(bossStep(sim, 12, { pinX = 2700, stop = isState("RETREAT") }), "an un-netted boss should recover")
+    expect(boss.puff == 1 and sim.objective.holder == e, "it should recover with one puff and the bone")
+
+    e.x = 3088
+    boss.puff, boss.restTime = 0, 0
+    boss:setState("WORN")
+    bossStep(sim, 0.1, { pinX = 2700 })
+    sim.hazards:setChannelPulse("A", 4)
+    bossStep(sim, 0.1, { pinX = 2700 })
+    expect(e.captured and boss.state == "NETTED", "a worn-out boss should be netted")
+    expect(sim.objective.state == "loose", "a netted boss should drop the bone")
+    bossStep(sim, 3.5, { pinX = 2700 })
+    expect(e.captured, "the net should hold for its full time")
+    sim.objective.bone.x = 2900 -- otherwise it lies within reach and is snatched at once
+    bossStep(sim, 0.7, { pinX = 2700 })
+    expect(not e.captured and boss.enraged, "the net should let go and leave it furious")
+
+    -- It grabs the bone back: one puff left, back to the last area.
+    expect(bossStep(sim, 10, { pinX = 2700, pinY = 300, stop = function()
+        return sim.objective.holder == e
+    end }), "a furious boss should fetch a loose bone")
+    expect(not boss.enraged and boss.round == 3 and boss.puff == 1, "retaking the bone should resume the last round")
+end)
+
+test("boss: never leaves its arena, launches or stalls over a long fight", function()
+    local sim, boss, e = bossSim()
+    -- A bark-happy player who wanders over every area and stump.
+    local still, lastX = 0, e.x
+    for i = 1, 60 * 240 do
+        local x = 700 + 1150 * (1 - math.cos(i / 900))
+        bossStep(sim, 1 / 60, { pinX = x, pinY = (i % 400 < 200) and 533 or 430, intent = function()
+            return { barkHeld = i % 50 < 20, attackPressed = true, aimX = e.x, aimY = e.y }
+        end })
+        expect(e.alive and e.y > 340 and e.y < 530 and e.x > 40 and e.x < 3200,
+            string.format("boss left the arena at (%.0f,%.0f) %s", e.x, e.y, boss:describe()))
+        still = math.abs(e.x - lastX) < 1 and still + 1 or 0
+        lastX = e.x
+        expect(still < 60 * 45, "boss stalled: " .. boss:describe())
+    end
+    expect(boss.round == 3, "a long fight should reach the last round")
+end)
+
+-- Leaper: springs at 688/912 (round 1), 1520/1744 (round 2, bell), 2400/2720.
+test("boss leaper: only a landing on an armed spring tires it", function()
+    local sim, boss = bossSim("boss_leaper")
+    bossRound(boss, 1, 1000)
+    expect(bossStep(sim, 8, { pinX = 800, pinY = 440, stop = isState("BRAKE") }), "it should leap and land")
+    expect(boss.puff == 2 and boss.crashes == 0, "bare ground should cost it nothing: " .. boss:describe())
+
+    bossRound(boss, 1, 1000)
+    expect(bossStep(sim, 8, { pinX = 688, pinY = 440, stop = isState("DIZZY") }), "a spring should fling it")
+    expect(boss.puff == 1, "being flung should cost one puff")
+
+    bossRound(boss, 2, 1300)
+    expect(bossStep(sim, 8, { pinX = 1520, pinY = 440, stop = isState("BRAKE") }), "springs should be off in round 2")
+    expect(boss.puff == 3, "a dead spring should cost nothing")
+    bossRound(boss, 2, 1300)
+    expect(bossStep(sim, 8, { pinX = 1520, pinY = 440, stop = isState("DIZZY"), intent = function()
+        if boss.state == "LEAP" and boss.timer < 0.05 then
+            sim.hazards:setChannelPulse("A", 1.6) -- what shooting the bell does
+        end
+    end }), "arming the spring mid-leap should catch it")
+end)
+
+test("boss leaper: in round 3 it lands short of springs, but a bark or the toy fixes that", function()
+    local sim, boss = bossSim("boss_leaper")
+    bossRound(boss, 3, 2650)
+    expect(not bossStep(sim, 8, { pinX = 2400, pinY = 440, stop = isState("DIZZY") }), "it should avoid armed springs")
+    expect(boss.puff == 3, "avoiding should cost nothing")
+
+    sim, boss = bossSim("boss_leaper")
+    bossRound(boss, 3, 2650)
+    expect(bossStep(sim, 8, { pinX = 2300, stop = isState("DIZZY"), intent = function()
+        return { barkHeld = boss.state == "WINDUP" or (boss.state == "LEAP" and boss.timer < 0.4) }
+    end }), "a bark mid-leap should shove it onto the spring")
+
+    sim, boss = bossSim("boss_leaper")
+    bossRound(boss, 3, 2650)
+    local thrown = false
+    expect(bossStep(sim, 8, { pinX = 2200, stop = isState("DIZZY"), intent = function()
+        local throw = not thrown
+        thrown = true
+        return { lurePressed = throw, aimX = 2400, aimY = 533 }
+    end }), "the toy on a spring should tempt it onto it")
+end)
+
+-- Burrower: holes at tx 20/32, 45/58, 71/79/87.
+test("boss burrower: shutting the lid after it commits tires it, shutting early does not", function()
+    local sim, boss, e = bossSim("boss_burrower")
+    bossRound(boss, 1, 800)
+    Combat.applyDamage(e, 22, 1, 0, 0)
+    expect(e.burrowed and boss.puff == 2, "it should start underground")
+    expect(bossStep(sim, 8, { pinX = 624, pinY = 440, stop = isState("BRAKE") }), "an open hole should let it out")
+    expect(boss.puff == 2 and not e.burrowed, "erupting should cost nothing")
+
+    bossRound(boss, 1, 800)
+    expect(bossStep(sim, 8, { pinX = 640, pinY = 440, stop = isState("WINDUP") }), "it should rumble")
+    local hole = boss.hole
+    sim.hazards:setChannelPulse(hole.channel, 1.1)
+    bossStep(sim, 2, { pinX = 640, pinY = 440, stop = isState("DIZZY") })
+    expect(boss.state == "DIZZY" and boss.puff == 1, "a shut lid should bonk it: " .. boss:describe())
+
+    bossRound(boss, 1, 800)
+    sim.hazards:setChannelPulse(hole.channel, 4)
+    expect(bossStep(sim, 8, { pinX = 640, pinY = 440, stop = isState("WINDUP") }), "it should rumble again")
+    expect(boss.hole ~= hole, "a lid shut beforehand should send it to another hole")
+end)
+
+test("boss burrower: it feints once in round 2 and strikes twice in round 3", function()
+    local function rumbles(round, x)
+        local sim, boss = bossSim("boss_burrower")
+        bossRound(boss, round, x)
+        local holes, prev = {}, boss.state
+        bossStep(sim, 8, { pinX = x, pinY = 440, stop = function()
+            if boss.state == "WINDUP" and prev ~= "WINDUP" then
+                holes[#holes + 1] = boss.hole
+                expect(boss.windupTime >= 0.6, "every rumble needs a fair warning")
+            end
+            local ended = prev == "BRAKE" and boss.state == "PROWL" and not boss.second
+            prev = boss.state
+            return ended
+        end })
+        return holes, boss
+    end
+    local feint = rumbles(2, 1500)
+    expect(#feint == 2 and feint[1] ~= feint[2], "round 2 should rumble at one hole, then use another")
+    local double = rumbles(3, 2500)
+    expect(#double == 2 and double[1] ~= double[2], "round 3 should erupt from two different holes")
+end)
+
+test("boss burrower: it cannot be hit while underground", function()
+    local sim, boss, e = bossSim("boss_burrower")
+    bossRound(boss, 1, 800)
+    local hits = 0
+    e.onDamaged = function() hits = hits + 1 end
+    sim.player.x, sim.player.y = e.x - 60, e.y
+    bossStep(sim, 0.6, { pinX = e.x - 60, pinY = e.y, intent = function()
+        return { attackPressed = true, aimX = e.x, aimY = e.y }
+    end })
+    expect(e.burrowed and hits == 0, "shots should pass over it")
+end)
+
+-- Swooper: one hedgehog per area, enemies[2..4].
+test("boss swooper: it only crashes when a creature is in its lane", function()
+    local sim, boss = bossSim("boss_swooper")
+    local hog = sim.enemies[2]
+    local function hold(x)
+        return function()
+            hog.x, hog.vx = x, 0
+        end
+    end
+    bossRound(boss, 1, 1000)
+    expect(bossStep(sim, 10, { pinX = 700, intent = hold(1130), stop = isState("BRAKE") }), "an empty lane is a miss")
+    expect(boss.puff == 2, "a miss should cost nothing")
+    bossRound(boss, 1, 1000)
+    expect(bossStep(sim, 10, { pinX = 700, intent = hold(760), stop = isState("DIZZY") }), "a hedgehog should knock it down")
+    expect(boss.puff == 1, "a tangle should cost one puff")
+end)
+
+test("boss swooper: jumping as it marks its lane does not lift the lane off the ground", function()
+    local sim, boss = bossSim("boss_swooper")
+    bossRound(boss, 1, 1000)
+    expect(bossStep(sim, 10, { pinX = 700, pinY = 440, stop = isState("WINDUP") }), "it should mark a lane")
+    expect(math.abs(boss.laneY + sim.enemies[1].halfH - 544) < 2, "the lane should skim the floor")
+end)
+
+test("boss swooper: from round 2 it looks first, so the creature must arrive late", function()
+    local sim, boss = bossSim("boss_swooper")
+    local hog = sim.enemies[3]
+    bossRound(boss, 2, 1800)
+    expect(not bossStep(sim, 10, { pinX = 1600, stop = isState("DIVE"), intent = function()
+        hog.x = 1660
+    end }), "it should not commit to a blocked lane")
+    expect(bossStep(sim, 10, { pinX = 1600, stop = isState("DIZZY"), intent = function()
+        local committed = boss.state == "WINDUP" or boss.state == "DIVE" or boss.state == "CHARGE"
+        hog.x = committed and 1660 or 2020
+    end }), "a creature that arrives after the lane is marked should knock it down")
+end)
+
+test("boss swooper: hedgehogs ignore the bone and cannot be shot out of the fight", function()
+    local sim, boss = bossSim("boss_swooper")
+    local hog = sim.enemies[2]
+    sim.objective:_onDamaged(sim.enemies[1])
+    expect(sim.objective.state == "carried", "the boss should keep its grip")
+    for _ = 1, 200 do
+        Combat.applyDamage(hog, 22, 1, 0, 0)
+        boss:helpers(sim.enemies)
+    end
+    expect(hog.alive and hog.ignoresBone, "hedgehogs should survive and leave the bone alone")
+    expect(sim.enemies[2].team == "enemy", "hedgehogs should stay enemies")
+end)
+
+test("boss: every kind can be netted once worn out, breaks free and recovers with the bone", function()
+    local trigger = { boss_charger = "A", boss_leaper = "D", boss_burrower = "D", boss_swooper = "A" }
+    for id, channel in pairs(trigger) do
+        local sim, boss, e = bossSim(id)
+        bossRound(boss, 3, 3088)
+        sim.hazards:setChannelPulse(channel, 0.5)
+        bossStep(sim, 0.3, { pinX = 2600 })
+        expect(not e.captured, id .. ": a healthy boss should rip through the net")
+        bossStep(sim, 0.5, { pinX = 2600 })
+
+        if e.burrowed then
+            boss:surface(3088)
+        end
+        e.x, e.y = 3088, boss.floorY and boss.floorY - 90 or e.y
+        boss.puff, boss.restTime = 0, 0
+        boss:setState("WORN")
+        bossStep(sim, 0.2, { pinX = 2600 })
+        sim.hazards:setChannelPulse(channel, 3)
+        bossStep(sim, 0.2, { pinX = 2600 })
+        expect(e.captured and sim.objective.state == "loose", id .. ": the net should hold it and free the bone")
+        sim.objective.bone.x = 2800
+        bossStep(sim, 3.2, { pinX = 2400, pinY = 200 })
+        expect(not e.captured and boss.enraged, id .. ": it should break free, furious")
+        expect(bossStep(sim, 20, { pinX = 2400, pinY = 200, stop = function()
+            return sim.objective.holder == e
+        end }), id .. ": it should fetch the loose bone")
+        expect(boss.puff == 1 and boss.round == 3 and not boss.enraged, id .. ": one puff left, last round")
+        expect(bossStep(sim, 12, { pinX = 2500, stop = function()
+            return boss.state == "WINDUP" or boss.state == "BRAKE" -- the Swooper may look and think better of it
+        end }), id .. ": the fight should resume")
+    end
+end)
+
+test("boss: the new kinds never leave the arena or stall over a long fight", function()
+    for _, id in ipairs({ "boss_leaper", "boss_burrower", "boss_swooper" }) do
+        local sim, boss, e = bossSim(id)
+        local still, last = 0, nil
+        for i = 1, 60 * 150 do
+            local x = 700 + 1150 * (1 - math.cos(i / 900))
+            bossStep(sim, 1 / 60, { pinX = x, pinY = (i % 400 < 200) and 533 or 430, intent = function()
+                return { barkHeld = i % 50 < 20, attackPressed = true, aimX = e.x, aimY = e.y }
+            end })
+            expect(e.alive and e.y > 0 and e.y < 545 and e.x > 40 and e.x < 3200,
+                string.format("%s left the arena at (%.0f,%.0f) %s", id, e.x, e.y, boss:describe()))
+            still = boss.state == last and boss:playerInReach(sim.player) and still + 1 or 0
+            last = boss.state
+            expect(still < 60 * 60, id .. " stalled: " .. boss:describe())
+        end
+    end
+end)
+
+test("boss: an imperfect player can still win", function()
+    -- Late jumps and slow bone pickup; only hedgehogs use the random seed.
+    local BossBot = require("src.boss_bot")
+    for _, v in ipairs({
+        { "boss_charger", { lead = 0.22 } }, { "boss_charger", { lead = 0.38 } },
+        { "boss_charger", { dawdle = 1.5 } }, { "boss_charger", { lead = 0.24, dawdle = 1.0 } },
+        { "boss_leaper", { dawdle = 1.0 } }, { "boss_burrower", { dawdle = 1.0 } },
+        { "boss_swooper", {}, 1 }, { "boss_swooper", {}, 4 }, { "boss_swooper", { lead = 0.25, dawdle = 1.0 }, 2 },
+    }) do
+        local sim = bossSim(v[1], v[3])
+        local bot = BossBot.new(sim, sim.enemies[1].boss, v[2])
+        while sim.elapsed < 150 and sim.player.alive and not sim.objective:isWon() do
+            sim:step(1 / 60, bot:update(1 / 60))
+        end
+        print(string.format("  BOSS %s lead=%.2f dawdle=%.1f won=%s t=%.1fs hp=%d", v[1], v[2].lead or 0.30, v[2].dawdle or 0,
+            tostring(sim.objective:isWon()), sim.elapsed, sim.player.hp))
+        expect(sim.objective:isWon(), v[1] .. " variant should win")
+    end
+end)
+
+test("boss: spawn settings survive a save and load", function()
+    local setup = Setup.new()
+    setup:fromData(Levels.builtinData("boss_charger"))
+    local again = Setup.new()
+    again:fromData(setup:toData())
+    local b = again.enemySpawns[1].boss
+    expect(b and b.id == "charger" and #b.areas == 3 and b.lair == 97, "boss settings should round-trip")
+    expect(b.areas[2].tx1 == 39 and b.areas[2].tx2 == 64, "boss areas should round-trip")
+    setup:fromData(Levels.builtinData("boss_burrower"))
+    again:fromData(setup:toData())
+    b = again.enemySpawns[1].boss
+    expect(#b.holes == 7 and b.holes[7].tx == 87 and b.holes[7].channel == "C", "holes should round-trip")
+    setup:fromData(Levels.builtinData("boss_swooper"))
+    again:fromData(setup:toData())
+    expect(again.enemySpawns[2].ignoresBone and not again.enemySpawns[1].ignoresBone, "helpers should round-trip")
+    setup:fromData(Levels.builtinData("strategy_heel"))
+    expect(setup.enemySpawns[1].boss == nil, "ordinary enemies should not become bosses")
+end)
+
 test("built-in levels are winnable by an automated playthrough", function()
     local entries = Levels.builtinEntries()
     expect(#entries >= 6, "expected all built-in levels")
@@ -1690,6 +2107,10 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_doorbell = { "A" }, -- relay-lured guard rings pulse plate A from afar
         strategy_night_watch = { "A" }, -- doorbell in; a watchman netted on the inner plate holds it open
         strategy_catapult_heist = { "A" }, -- catapulted guard trapped on the cup plate
+        boss_charger = { "A" }, -- timed lever arms the lair net
+        boss_leaper = { "A", "D" }, -- round 2 springs, lair net
+        boss_burrower = { "A", "B", "D" }, -- lids, lair net
+        boss_swooper = { "A" }, -- plate under the lair net
         showcase_backyard_heist = { "B" }, -- the yard dog caged on the cup plate holds the vault door
     }
     local expectedCaptures = {
@@ -1701,6 +2122,10 @@ test("built-in levels are winnable by an automated playthrough", function()
         strategy_echo_snare = 1,
         strategy_night_watch = 2, -- both sturdy watchmen netted
         strategy_catapult_heist = 2, -- the cup cage holds the ringer and a catapulted pursuer/thief
+        boss_charger = 1, -- the worn-out boss, netted in its lair
+        boss_leaper = 1,
+        boss_burrower = 1,
+        boss_swooper = 1,
         showcase_backyard_heist = 3, -- the yard dog in the cage plus both watchmen in the doorway net
     }
     -- Minimum squeak-toy throws: decoys and remote plate presses.

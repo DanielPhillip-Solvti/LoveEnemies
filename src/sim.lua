@@ -6,6 +6,7 @@ local Platforms = require("src.platforms")
 local Hazards = require("src.hazards")
 local Actor = require("src.actor")
 local AI = require("src.ai")
+local Boss = require("src.boss")
 local Combat = require("src.combat")
 local Objective = require("src.objective")
 local Bark = require("src.bark")
@@ -53,6 +54,7 @@ function Sim.new(data, opts)
         local ex, ey = Setup.getWorldPos(def.id, sp.tx, sp.ty, self.tilemap)
         local enemy = Actor.new(def, ex, ey, "enemy", sp.stats)
         enemy.guard = sp.guard == true
+        enemy.ignoresBone = sp.ignoresBone == true
         Collision.clampToTilemap(enemy, self.tilemap)
         local pcfg = sp.patrol or {}
         local ts = Tilemap.TILE_SIZE
@@ -73,6 +75,7 @@ function Sim.new(data, opts)
         }
         enemy.ai = AI.new(enemy, self.navgraph, patrol)
         enemy.ai.anchored = sp.anchored == true
+        Boss.attach(enemy, sp.boss, self.tilemap)
         self.actors[#self.actors + 1] = enemy
         self.enemies[#self.enemies + 1] = enemy
     end
@@ -153,7 +156,7 @@ function Sim:step(dt, intent)
     for _, enemy in ipairs(self.enemies) do
         if enemy.alive and not enemy.captured then
             local eIntent = enemy.ai:update(dt, self.player, self.enemies, self.tilemap,
-                self.combat, self.objective, threats, self.lure)
+                self.combat, self.objective, threats, self.lure, self.hazards)
             enemy:update(dt, eIntent, self.tilemap, self.combat, self.platforms)
         elseif enemy.captured then
             enemy.vx = 0

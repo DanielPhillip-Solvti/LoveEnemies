@@ -315,7 +315,7 @@ function AI:chooseState(player, threat, allEnemies, objective)
 
     -- Loose bone priority: nearby enemies break off to steal it before it's taken.
     local bone = (objective and objective.state == "loose") and objective.bone or nil
-    if bone and (self.stealCooldown or 0) <= 0 then
+    if bone and not e.ignoresBone and (self.stealCooldown or 0) <= 0 then
         local dBone = dist(e.x, e.y, bone.x, bone.y)
         local radius = (self.state == "STEAL") and AI.STEAL_RELEASE_RADIUS or AI.STEAL_RADIUS
         if dBone <= radius then

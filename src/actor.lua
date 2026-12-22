@@ -314,7 +314,7 @@ function Actor:update(dt, intent, tilemap, combat, platforms)
 end
 
 function Actor:draw(showDebugState)
-    if not self.alive then
+    if not self.alive or self.burrowed then
         return
     end
 
@@ -393,20 +393,24 @@ function Actor:draw(showDebugState)
         love.graphics.circle("fill", self.x, self.y - self.halfH - 9, 2.5)
     end
 
-    -- 4. Simple primitive HP bar above actor
+    -- 4. Simple primitive HP bar above actor (bosses show puff instead)
     local barW = self.size + 4
     local barH = 4
     local bx = self.x - barW * 0.5
     local by = self.y - self.halfH - 6
-    local ratio = self.hp / self.maxHp
-    love.graphics.setColor(0.08, 0.09, 0.12, 0.85)
-    love.graphics.rectangle("fill", bx, by, barW, barH)
-    if self.team == "player" then
-        love.graphics.setColor(0.22, 0.92, 0.65, 1.0)
+    if self.boss then
+        self.boss:drawPips()
     else
-        love.graphics.setColor(0.95, 0.34, 0.30, 1.0)
+        local ratio = self.hp / self.maxHp
+        love.graphics.setColor(0.08, 0.09, 0.12, 0.85)
+        love.graphics.rectangle("fill", bx, by, barW, barH)
+        if self.team == "player" then
+            love.graphics.setColor(0.22, 0.92, 0.65, 1.0)
+        else
+            love.graphics.setColor(0.95, 0.34, 0.30, 1.0)
+        end
+        love.graphics.rectangle("fill", bx, by, barW * ratio, barH)
     end
-    love.graphics.rectangle("fill", bx, by, barW * ratio, barH)
 
     -- 5. Enemy AI state indicator (colored dot or debug label)
     if self.team == "enemy" and self.ai then
