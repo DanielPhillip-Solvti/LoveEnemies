@@ -12,9 +12,15 @@ local sign = Boss.sign
 Burrower.netHint = "it can't dig: bark at the lair bell to drop the net"
 
 Burrower.MOVE_HINTS = {
-    ambush = "it's right under you: no lid will stop it, so get clear",
+    ambush = "it's hunting you and no lid will stop it: keep running",
     quake = "shut the lid, or jump the shockwaves",
+    rocks = "shut the lid, or step into a gap between the rocks and stay put",
 }
+
+function Burrower:attacking()
+    return self.state == "WINDUP" or #self.rocks > 0
+        or (self.state == "BRAKE" and self.move == "ambush" and (self.strikes or 1) > 1)
+end
 
 function Burrower:enragedHint()
     return "it's furious and digs up ahead of you: stop or double back"
@@ -84,14 +90,18 @@ function Burrower:rumble(x, duration)
     self:setState("WINDUP")
 end
 
--- hole: from a lidded hole. quake: the same, with shockwaves. ambush: straight up
--- under the player, with no lid to stop it.
+-- Each attack asks for a different movement:
+--   hole    from a lidded hole              shut the lid, or stay clear
+--   quake   the same, with shockwaves       jump them
+--   rocks   the same, with falling rocks    one step into a gap, then stay put
+--   ambush  strikes under you, no lid       keep running
 function Burrower:chooseMove()
     local opener
     self.move, opener = self:drawMove()
     local ambush = self.move == "ambush"
     self.chain = ambush and 0 or self:rollChain(opener)
     self.feints = 0
+    self.strikes = ambush and self:roundDef().strikes or 1
     if self:roundDef().feints and not ambush then
         self.feints = opener and 1 or love.math.random(0, 2)
     end
@@ -101,13 +111,46 @@ function Burrower:erupt(player)
     local d, e = self.def.charge, self.enemy
     self:surface(self.targetX)
     local dx = player.x - e.x
-    if player.alive and math.abs(dx) <= d.radius and math.abs(player.y - e.y) <= d.height then
+    local radius = self.move == "ambush" and d.ambushRadius or d.radius
+    if player.alive and math.abs(dx) <= radius and math.abs(player.y - e.y) <= d.height then
         Combat.applyDamage(player, d.damage, sign(dx), -1, d.knockback)
     end
     if self.move == "quake" then
         self:spawnWaves(e.x, e.y + e.halfH, d.radius)
+    elseif self.move == "rocks" then
+        self:throwRocks(player)
     end
     self:setState("BRAKE")
+end
+
+-- A row of rocks with one right over the player, so a small step finds a gap.
+function Burrower:throwRocks(player)
+    local r, a = self.def.rocks, self:area()
+    for i = -r.each, r.each do
+        local x = player.x + i * r.spacing
+        if self.enraged or (x > a.x1 and x < a.x2) then
+            self.rocks[#self.rocks + 1] = { x = x, t = 0 }
+        end
+    end
+end
+
+function Burrower:afterState(dt)
+    local r = self.def.rocks
+    local p, floor = self.player, self.homeY + self.enemy.halfH
+    for i = #self.rocks, 1, -1 do
+        local rock = self.rocks[i]
+        rock.t = rock.t + dt
+        local fall = (rock.t - r.delay) / r.fall
+        rock.y = floor - r.size - r.from * (1 - math.max(0, fall))
+        if fall > 0 and p.alive and not rock.hit and math.abs(p.x - rock.x) < r.size + p.halfW
+           and math.abs(p.y - rock.y) < r.size + p.halfH then
+            rock.hit = true
+            Combat.applyDamage(p, r.damage, sign(p.x - rock.x), -0.3, r.knockback)
+        end
+        if fall >= 1 then
+            table.remove(self.rocks, i)
+        end
+    end
 end
 
 -- PROWL is the tunnelling state: choose a hole, go there, then rumble.
@@ -134,7 +177,7 @@ function STATES.PROWL(self, ctx)
         local a = self:area()
         local x = math.max(a.x1 + 40, math.min(a.x2 - 40, p.x))
         if self:tunnel(x, self.def.tunnelSpeed, ctx.dt) and self:prowled() and self:clearAt(ctx.tilemap, x) then
-            self:rumble(x, self:windup(r.windup))
+            self:rumble(x, self:windup(r.windup * self.def.ambushScale))
         end
         return { moveX = 0 }
     end
@@ -177,7 +220,22 @@ function STATES.WINDUP(self, ctx)
     return { moveX = 0 }
 end
 
-function STATES.BRAKE(self)
+function STATES.BRAKE(self, ctx)
+    if self.move == "ambush" and (self.strikes or 1) > 1 and self.timer >= self.def.ambushPause then
+        -- Straight back under, and up again wherever the player is now.
+        local a = self:area()
+        local x = ctx.player.x
+        if not self.enraged then
+            x = math.max(a.x1 + 40, math.min(a.x2 - 40, x))
+        end
+        if ctx.player.alive and self:clearAt(ctx.tilemap, x) then
+            self.strikes = self.strikes - 1
+            self:dig()
+            self.tunnelX = x
+            self:rumble(x, Boss.MIN_WINDUP)
+            return { moveX = 0 }
+        end
+    end
     if self.timer >= self.def.brakeTime then
         self.second = not self.enraged and (self.chain or 0) > 0
         self.avoid = self.second and self.hole or nil
@@ -222,6 +280,7 @@ function STATES.ENRAGED(self, ctx)
         if not self.move then
             -- Usually where you will be if you just keep running, sometimes short of it.
             self.move = self:drawMove()
+            self.strikes = 1
             self.lead = love.math.random() < 0.7 and 1 or 0.35
         end
         local ahead = p.x + p.vx * r.windup * self.lead
@@ -257,12 +316,24 @@ function Burrower:draw()
         love.graphics.setColor(0.50, 0.36, 0.22, 1.0)
         love.graphics.ellipse("fill", self.tunnelX, floor, 26, 10)
     end
+    for _, rock in ipairs(self.rocks) do
+        local r = self.def.rocks
+        self.drawZone(rock.x - r.size, floor - 10, r.size * 2, 10, rock.t / r.delay)
+        if rock.y and rock.t > r.delay then
+            love.graphics.setColor(0.60, 0.55, 0.50, 1.0)
+            love.graphics.rectangle("fill", rock.x - r.size, rock.y - r.size, r.size * 2, r.size * 2, 5, 5)
+        end
+    end
     if self.state == "WINDUP" then
         local d = self.def.charge
+        local radius = self.move == "ambush" and d.ambushRadius or d.radius
         if self.move == "quake" then
             self:drawWaveZone(self.targetX, floor, self.timer / self.windupTime)
         end
-        self.drawZone(self.targetX - d.radius, floor - d.height, d.radius * 2, d.height, self.timer / self.windupTime)
+        if self.move == "rocks" then
+            self.drawZone(self.targetX - 14, floor - d.height - 60, 28, 60, self.timer / self.windupTime)
+        end
+        self.drawZone(self.targetX - radius, floor - d.height, radius * 2, d.height, self.timer / self.windupTime)
     end
 end
 

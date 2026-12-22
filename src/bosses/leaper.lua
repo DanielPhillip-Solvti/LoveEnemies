@@ -9,9 +9,15 @@ local sign = Boss.sign
 Leaper.netHint = "shoot the bell to drop the net on its lair"
 
 Leaper.MOVE_HINTS = {
-    skip = "crouching low: this leap is short and quick",
-    high = "a big one: it hangs in the air, then jump the shockwaves",
+    skip = "quick hops, each one at you: keep running",
+    high = "its shadow follows you: move once it starts to fall, then jump the waves",
+    tongue = "tongue out: no outrunning it, so jump",
 }
+
+-- In round 3 the way to win is to bark mid-leap, so that hint takes over.
+function Leaper:attacking()
+    return self.state == "WINDUP" or (self.state == "LEAP" and (self.enraged or self.round < 3))
+end
 
 function Leaper:enragedHint()
     return "it's furious: keep moving, and let the springs throw it"
@@ -62,18 +68,26 @@ function Leaper:onEcho()
     end
 end
 
--- leap, skip (low and quick) or high (long hang time, lands with shockwaves).
+-- Each attack asks for a different movement on a different beat:
+--   leap    lands where you stood at takeoff    leave the marker
+--   skip    three quick hops, each re-aimed     keep running
+--   high    marker follows you to its peak      move late, then jump the waves
+--   tongue  a fast lash along the ground        jump on the spot
 function Leaper:startMove(targetX, duration, chained)
     local opener
     self.move, opener = self:drawMove()
     if not chained then
         self.chain = self:rollChain(opener)
     end
-    self:beginWindup(targetX, self:windup(duration), chained)
+    if self.move == "tongue" and math.abs(self.playerX - self.enemy.x) > self.def.tongue.reach then
+        self.move = "leap" -- too far to lick
+    end
+    self.hops = self:leapDef().hops or 1
+    self:beginWindup(targetX, self:windup(duration * (self.def.windupScale[self.move] or 1)), chained)
 end
 
 function Leaper:leapDef()
-    return self.def.leaps[self.move or "leap"]
+    return self.def.leaps[self.move] or self.def.leaps.leap
 end
 
 function Leaper:beginWindup(targetX, duration, second)
@@ -84,14 +98,8 @@ function Leaper:beginWindup(targetX, duration, second)
     self:setState("WINDUP")
 end
 
-function Leaper:takeoff(player)
-    local e, d = self.enemy, self.def
-    if not self.excited then
-        local lead = self.enraged and player.vx * d.enraged.lead or 0
-        self.targetX = self:clampTarget(player.x + lead)
-    end
-    local dx = self.targetX - e.x
-    self.targetX = e.x + math.max(-d.maxLeap, math.min(d.maxLeap, dx))
+function Leaper:avoidSpring()
+    local e = self.enemy
     if self:roundDef().avoids and not self.excited and not self.enraged then
         local spring = self:springNear(self.targetX, 12)
         if spring then
@@ -99,6 +107,31 @@ function Leaper:takeoff(player)
             self.targetX = self:clampTarget(spring.x + side * (spring.w * 0.5 + e.halfW + 14))
         end
     end
+end
+
+-- Along the ground in front of it, and too fast to run from. Drags you in.
+function Leaper:lash(player)
+    local e, t = self.enemy, self.def.tongue
+    local ahead = (player.x - e.x) * self.dir
+    local floor = e.y + e.halfH
+    local reach = self:groundReach(e.x, floor, self.dir, t.reach) -- a stump is cover
+    if player.alive and ahead > 0 and ahead < reach + player.halfW
+       and player.y + player.halfH > floor - t.height and player.y < floor then
+        Combat.applyDamage(player, t.damage, -self.dir, -0.6, t.pull)
+    end
+    self:setState("BRAKE")
+end
+
+function Leaper:takeoff(player)
+    local e, d = self.enemy, self.def
+    if not self.excited then
+        local lead = self.enraged and player.vx * d.enraged.lead or 0
+        self.targetX = self:clampTarget(player.x + lead)
+    end
+    local dx = self.targetX - e.x
+    local range = self:leapDef().range or d.maxLeap
+    self.targetX = e.x + math.max(-range, math.min(range, dx))
+    self:avoidSpring()
     self.dir = sign(self.targetX - e.x)
     self.groundY = e.y
     self.falling, self.shoved, self.hitPlayer = false, false, false
@@ -130,6 +163,11 @@ function Leaper:land(player)
         self:spawnWaves(self.enemy.x, self.enemy.y + self.enemy.halfH, leap.radius)
     end
     self.excited = false
+    self.hops = (self.hops or 1) - 1
+    if self.hops > 0 and player.alive then
+        self:takeoff(player) -- straight into the next hop
+        return
+    end
     self:setState("BRAKE")
 end
 
@@ -152,12 +190,15 @@ end
 function STATES.WINDUP(self, ctx)
     if not self.excited then
         if self:noticeLure(ctx.lure) then
+            self.move, self.hops = "leap", 1
             self:beginWindup(self.targetX, self.windupTime, self.second)
-        else
+        elseif self.move ~= "tongue" then
             self.targetX = self:clampTarget(ctx.player.x) -- the marker follows until takeoff
         end
     end
-    if self.timer >= self.windupTime then
+    if self.timer >= self.windupTime and self.move == "tongue" then
+        self:lash(ctx.player)
+    elseif self.timer >= self.windupTime then
         self:takeoff(ctx.player)
         return self:airIntent()
     end
@@ -172,6 +213,10 @@ function STATES.LEAP(self, ctx)
         return { moveX = 0 }
     end
     self:strike(ctx.player)
+    if self:leapDef().follows and not self.falling and not self.shoved and not self.excited then
+        self.targetX = self:clampTarget(ctx.player.x) -- fixed only once it starts to fall
+        self:avoidSpring()
+    end
     if not self.falling and e.vy > 0 then
         self.falling = true
         e.bounceCooldown = 0 -- from here on, an armed spring catches it
@@ -237,6 +282,15 @@ end
 
 function Leaper:draw()
     if self.state ~= "WINDUP" and self.state ~= "LEAP" then
+        return
+    end
+    if self.move == "tongue" then
+        local e, t = self.enemy, self.def.tongue
+        if self.state == "WINDUP" then
+            local floor = e.y + e.halfH
+            local reach = self:groundReach(e.x, floor, self.dir, t.reach)
+            self.drawZone(self.dir > 0 and e.x or e.x - reach, floor - t.height, reach, t.height, self.timer / self.windupTime)
+        end
         return
     end
     local leap = self:leapDef()

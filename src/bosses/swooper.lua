@@ -9,9 +9,16 @@ local sign = Boss.sign
 Swooper.netHint = "hold the plate down to drop the net: you, or a hedgehog and the toy"
 
 Swooper.MOVE_HINTS = {
-    drop = "it's diving straight down: step aside, or leave a hedgehog under it",
-    feathers = "feathers: keep moving, or jump between them",
+    drop = "it's diving straight down: sidestep once the mark stops, or leave a hedgehog there",
+    feathers = "a stream of feathers, all aimed at you: keep running",
+    loop = "high pass first: stay down, then jump the low one coming back",
 }
+
+function Swooper:attacking()
+    local st = self.state
+    return st == "WINDUP" or st == "VOLLEY" or st == "DROP"
+        or (self.move == "loop" and (st == "DIVE" or st == "CHARGE"))
+end
 
 function Swooper:enragedHint()
     return "it's furious: jump its swoops, or let it hit a stump"
@@ -96,6 +103,7 @@ end
 function Swooper:markLane(player, duration, second)
     local e, d = self.enemy, self.def
     self.second = second == true
+    self.highPass = false
     local tx = self.excited and self.targetX or player.x
     self.dir = sign(tx - e.x)
     -- Skims the ground, so creatures can block it, unless you are up on a ledge.
@@ -115,7 +123,11 @@ function Swooper:markLane(player, duration, second)
     self:setState("WINDUP")
 end
 
--- swoop: along a lane. drop: straight down. feathers: a fan of shots.
+-- Each attack asks for a different movement:
+--   swoop     along a lane on the ground       jump it, or leave a hedgehog in it
+--   drop      straight down                    sidestep once the mark stops
+--   feathers  a stream aimed where you are     keep running
+--   loop      a high pass, then a low return   stay down, then jump
 function Swooper:startMove(ctx, duration, toy)
     local p = ctx.player
     local opener = true
@@ -133,6 +145,12 @@ function Swooper:startMove(ctx, duration, toy)
         return
     end
     self.chain = 0
+    if self.move == "loop" then
+        self:markLane(p, self:windup(duration))
+        self.laneY = self.floorY - self.def.loopHeight
+        self.highPass = true
+        return
+    end
     self.windupTime = self:windup(duration)
     self.dropX = self:dropTarget(p)
     self.hitPlayer = false
@@ -147,18 +165,25 @@ function Swooper:dropTarget(player)
     return math.max(a.x1 + 40, math.min(a.x2 - 40, player.x))
 end
 
-function Swooper:throwFeathers(ctx)
+function Swooper:throwFeather(ctx)
     local e, f, p = self.enemy, self.def.feathers, ctx.player
-    local aim = math.atan2(p.y - e.y, p.x - e.x)
-    for i = 1, f.count do
-        local a = aim + (i - (f.count + 1) * 0.5) * f.spread
-        local c, s = math.cos(a), math.sin(a)
-        ctx.combat.projectiles[#ctx.combat.projectiles + 1] = {
-            owner = e, team = e.team, x = e.x + c * e.halfW, y = e.y + s * e.halfW,
-            vx = c * f.speed, vy = s * f.speed, radius = 6, damage = f.damage, knockback = 120,
-            life = 2.5, color = { 1.0, 0.85, 0.45 }, alive = true,
-        }
+    local a = math.atan2(p.y - e.y, p.x - e.x)
+    local c, s = math.cos(a), math.sin(a)
+    ctx.combat.projectiles[#ctx.combat.projectiles + 1] = {
+        owner = e, team = e.team, x = e.x + c * e.halfW, y = e.y + s * e.halfW,
+        vx = c * f.speed, vy = s * f.speed, radius = 6, damage = f.damage, knockback = 90,
+        life = 2.5, color = { 1.0, 0.85, 0.45 }, alive = true,
+    }
+end
+
+-- One feather after another, each aimed at where the player is right then.
+function STATES.VOLLEY(self, ctx)
+    if self.timer >= self.def.feathers.gap then
+        self:throwFeather(ctx)
+        self.volley = self.volley - 1
+        self:setState(self.volley > 0 and "VOLLEY" or "BRAKE")
     end
+    return self:hold()
 end
 
 function Swooper:tangle(ctx)
@@ -205,8 +230,9 @@ function STATES.WINDUP(self, ctx)
         return (self:flyTo(self.dropX, self.floorY - self.def.hoverHeight, 900))
     elseif left <= 0 then
         if self.move == "feathers" then
-            self:throwFeathers(ctx)
-            self:setState("BRAKE")
+            self:throwFeather(ctx)
+            self.volley = self.def.feathers.count - 1
+            self:setState("VOLLEY")
         else
             self:setState("DIVE")
         end
@@ -257,7 +283,10 @@ function STATES.CHARGE(self, ctx)
     if arrived or self.timer > 2.5 then
         self.excited = false
         local r = self:roundDef()
-        if self.enraged then
+        if self.highPass and ctx.player.alive then
+            self:markLane(ctx.player, Boss.MIN_WINDUP, true) -- and back again, low
+            self.laneY = self.floorY - self.enemy.halfH
+        elseif self.enraged then
             self:setState("ENRAGED")
         elseif (self.chain or 0) > 0 and self:playerInReach(ctx.player) then
             self.chain = self.chain - 1
@@ -310,11 +339,12 @@ function Swooper:draw()
         self.drawZone(self.dropX - e.halfW, e.y, e.size, self.floorY - e.y, st == "DROP" and 1 or self.timer / self.windupTime)
         return
     elseif st == "WINDUP" and self.move == "feathers" then
-        local f, aim = self.def.feathers, math.atan2(self.playerY - e.y, self.playerX - e.x)
+        local aim = math.atan2(self.playerY - e.y, self.playerX - e.x)
         love.graphics.setColor(1.0, 0.85, 0.45, 0.3 + 0.6 * self.timer / self.windupTime)
-        for i = 1, f.count do
-            local a = aim + (i - (f.count + 1) * 0.5) * f.spread
-            love.graphics.line(e.x, e.y, e.x + math.cos(a) * 130, e.y + math.sin(a) * 130)
+        love.graphics.line(e.x, e.y, self.playerX, self.playerY)
+        love.graphics.circle("line", self.playerX, self.playerY, 26 - 8 * self.timer / self.windupTime)
+        for i = 1, self.def.feathers.count do
+            love.graphics.circle("fill", e.x + math.cos(aim) * (30 + i * 14), e.y + math.sin(aim) * (30 + i * 14), 4)
         end
         return
     elseif st ~= "WINDUP" and st ~= "DIVE" and st ~= "CHARGE" then

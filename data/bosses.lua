@@ -47,12 +47,15 @@ return {
         retreatSpeed = 330,
         limpSpeed = 90,
         laneHeight = 420,      -- ledges are no refuge
-        -- vy sets height and air time: 1.1s, 0.8s and 1.4s. radius is the slam's reach.
+        -- vy sets height and air time: 1.1s, 0.6s and 1.4s. radius is the slam's reach.
+        -- follows: the marker tracks the player until it starts to fall.
         leaps = {
             leap = { vy = 640, radius = 140 },
-            skip = { vy = 470, radius = 100 },
-            high = { vy = 790, radius = 100, waves = true },
+            skip = { vy = 340, radius = 60, hops = 3, range = 175 },
+            high = { vy = 790, radius = 100, waves = true, follows = true },
         },
+        tongue = { reach = 460, height = 30, damage = 18, pull = 260 },
+        windupScale = { tongue = 0.8, high = 0.9 }, -- compared with a plain leap
         wave = { speed = 340, reach = 320, height = 26, damage = 14, knockback = 220 }, -- ground shockwaves; jump them
         maxLeap = 620,
         startleReach = 160,    -- a mid-leap bark drops it on a spring this close to its landing spot
@@ -66,11 +69,11 @@ return {
         crash = { radius = 84, damage = 12, knockback = 260 },
         -- avoids: lands short of an armed spring unless shoved or excited by the toy
         rounds = {
-            { puff = 3, prowlTime = 1.0, windup = 0.8, moves = { "leap", "leap", "skip" } },
-            { puff = 4, prowlTime = 0.75, windup = 0.74, moves = { "leap", "leap", "skip", "high" } },
-            { puff = 5, prowlTime = 0.5, windup = 0.68, avoids = true, double = true, secondWindup = 0.60, moves = { "leap", "leap", "skip", "high" } },
+            { puff = 3, prowlTime = 1.0, windup = 0.8, moves = { "leap", "leap", "skip", "tongue" } },
+            { puff = 4, prowlTime = 0.75, windup = 0.74, moves = { "leap", "leap", "skip", "high", "tongue" } },
+            { puff = 5, prowlTime = 0.5, windup = 0.68, avoids = true, double = true, secondWindup = 0.60, moves = { "leap", "leap", "skip", "high", "tongue" } },
         },
-        enraged = { runSpeed = 320, fetchSpeed = 200, chargeRange = 480, windup = 0.60, lead = 0.7, dizzyTime = 1.6, rest = 0.4, heatTime = 12, moves = { "leap", "skip", "high" } },
+        enraged = { runSpeed = 320, fetchSpeed = 200, chargeRange = 480, windup = 0.60, lead = 0.7, dizzyTime = 1.6, rest = 0.4, heatTime = 12, moves = { "leap", "skip", "tongue" } },
     },
     burrower = {
         name = "The Burrower",
@@ -83,13 +86,16 @@ return {
         brakeTime = 1.1,       -- how long it stays up after an eruption
         dizzyTime = 2.2,
         lairRest = 6.0,
-        charge = { radius = 92, height = 110, damage = 28, knockback = 360 }, -- the eruption
+        charge = { radius = 92, ambushRadius = 70, height = 200, damage = 28, knockback = 360 }, -- the eruption: too tall to jump
+        ambushScale = 0.95,    -- wind-up compared with a hole; `strikes` is how many in a row
+        ambushPause = 0.25,
+        rocks = { each = 5, spacing = 96, size = 14, delay = 0.75, fall = 0.35, from = 420, damage = 16, knockback = 160 },
         crash = { radius = 0, damage = 0, knockback = 0 },
         -- feints: rumbles at up to two holes before settling on one
         rounds = {
-            { puff = 3, prowlTime = 1.0, windup = 0.95, moves = { "hole", "hole", "ambush" } },
-            { puff = 4, prowlTime = 0.75, windup = 0.88, feints = true, moves = { "hole", "hole", "ambush", "quake" } },
-            { puff = 5, prowlTime = 0.5, windup = 0.8, double = true, secondWindup = 0.80, moves = { "hole", "hole", "ambush", "quake" } },
+            { puff = 3, prowlTime = 1.0, windup = 0.95, strikes = 2, moves = { "hole", "hole", "ambush", "rocks" } },
+            { puff = 4, prowlTime = 0.75, windup = 0.88, feints = true, strikes = 3, moves = { "hole", "hole", "ambush", "quake", "rocks" } },
+            { puff = 5, prowlTime = 0.5, windup = 0.8, double = true, secondWindup = 0.80, strikes = 3, moves = { "hole", "hole", "ambush", "quake", "rocks" } },
         },
         enraged = { runSpeed = 460, fetchSpeed = 260, chargeRange = 40, windup = 0.65, dizzyTime = 1.6, rest = 0.3, heatTime = 10, moves = { "ambush", "ambush", "quake" } },
     },
@@ -100,7 +106,8 @@ return {
         prowlDistance = 300,
         hoverHeight = 270,
         dropSpeed = 900,
-        feathers = { count = 3, spread = 0.24, speed = 330, damage = 10 },
+        feathers = { count = 5, gap = 0.2, speed = 380, damage = 9 },
+        loopHeight = 100,      -- the high pass clears a standing player and catches a jumping one
         limpHeight = 90,
         retreatSpeed = 360,
         limpSpeed = 100,
@@ -113,10 +120,10 @@ return {
         crash = { radius = 0, damage = 0, knockback = 0 },
         -- looks: will not pick a lane that already has a creature in it
         rounds = {
-            { puff = 3, prowlTime = 1.5, windup = 0.9, speed = 520, moves = { "swoop", "swoop", "drop" } },
-            { puff = 3, prowlTime = 1.15, windup = 0.84, speed = 560, looks = true, moves = { "swoop", "swoop", "swoop", "drop", "feathers" } },
-            { puff = 4, prowlTime = 0.85, windup = 0.78, speed = 600, looks = true, double = true, secondWindup = 0.65, moves = { "swoop", "swoop", "swoop", "drop", "feathers" } },
+            { puff = 3, prowlTime = 1.5, windup = 0.9, speed = 520, moves = { "swoop", "swoop", "drop", "loop" } },
+            { puff = 3, prowlTime = 1.15, windup = 0.84, speed = 560, looks = true, moves = { "swoop", "swoop", "swoop", "drop", "feathers", "loop" } },
+            { puff = 4, prowlTime = 0.85, windup = 0.78, speed = 600, looks = true, double = true, secondWindup = 0.65, moves = { "swoop", "swoop", "swoop", "drop", "feathers", "loop" } },
         },
-        enraged = { runSpeed = 340, fetchSpeed = 220, chargeRange = 420, overshoot = 420, windup = 0.60, speed = 560, dizzyTime = 1.6, rest = 0.6, heatTime = 12, moves = { "swoop", "drop", "feathers" } },
+        enraged = { runSpeed = 340, fetchSpeed = 220, chargeRange = 420, overshoot = 420, windup = 0.60, speed = 560, dizzyTime = 1.6, rest = 0.6, heatTime = 12, moves = { "swoop", "drop", "loop" } },
     },
 }
