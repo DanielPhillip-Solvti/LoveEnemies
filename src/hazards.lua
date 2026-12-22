@@ -1279,17 +1279,25 @@ function Hazards:drawWater(h)
         end
     end
 
-    local poly = {
-        smooth[1], bottomY,
-        smooth[#smooth - 1], bottomY,
-    }
-    for i = #smooth - 1, 1, -2 do
-        poly[#poly + 1] = smooth[i]
-        poly[#poly + 1] = smooth[i + 1]
+    -- Fill as a triangle strip of vertical columns (surface point, bottom point).
+    -- love.graphics.polygon("fill") fans triangles from the first vertex and is
+    -- only correct for convex shapes; a wavy surface made overlapping slivers
+    -- that showed as streaks from the bottom corner through the translucent body.
+    local count = #smooth -- two vertices (top + bottom) per surface point
+    local mesh = h.fillMesh
+    if not mesh or h.fillMeshCount ~= count then
+        mesh = love.graphics.newMesh(count, "strip", "stream")
+        h.fillMesh = mesh
+        h.fillMeshCount = count
+    end
+    for i = 1, count / 2 do
+        local x, y = smooth[i * 2 - 1], smooth[i * 2]
+        mesh:setVertex(i * 2 - 1, x, y)
+        mesh:setVertex(i * 2, x, bottomY)
     end
 
     love.graphics.setColor(0.12, 0.42, 0.72, 0.38)
-    love.graphics.polygon("fill", poly)
+    love.graphics.draw(mesh)
     love.graphics.setColor(0.62, 0.95, 1.0, 0.95)
     love.graphics.line(smooth)
 end
