@@ -2,6 +2,8 @@ local Collision = require("src.collision")
 
 local Autoplayer = {}
 
+local BossBot = require("src.boss_bot")
+
 local function dist(x1, y1, x2, y2)
     local dx, dy = x2 - x1, y2 - y1
     return math.sqrt(dx * dx + dy * dy)
@@ -2718,6 +2720,11 @@ function Bot:update(dt)
 end
 
 function Autoplayer.new(sim)
+    for _, e in ipairs(sim.enemies) do
+        if e.boss then
+            return BossBot.new(sim, e.boss)
+        end
+    end
     return Bot.new(sim)
 end
 

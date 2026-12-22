@@ -129,7 +129,7 @@ function Combat:update(dt, tilemap, actors)
 
                 if p.alive then
                     for _, actor in ipairs(actors) do
-                        if actor.alive and actor.team ~= p.team then
+                        if actor.alive and not actor.burrowed and actor.team ~= p.team then
                             if Collision.aabbOverlap(p.x, p.y, p.radius, p.radius, actor.x, actor.y, actor.halfW, actor.halfH) then
                                 local speed = math.sqrt(p.vx * p.vx + p.vy * p.vy)
                                 local dx = (speed > 0) and (p.vx / speed) or 1
@@ -164,7 +164,7 @@ function Combat:update(dt, tilemap, actors)
                 s.y = s.owner.y + s.ny * s.offset
 
                 for _, actor in ipairs(actors) do
-                    if actor.alive and actor.team ~= s.team and not s.hitActors[actor.id] then
+                    if actor.alive and not actor.burrowed and actor.team ~= s.team and not s.hitActors[actor.id] then
                         if Collision.aabbOverlap(s.x, s.y, s.halfW, s.halfH, actor.x, actor.y, actor.halfW, actor.halfH) then
                             -- Ensure melee cannot strike through thick solid walls
                             if Collision.hasLineOfSight(tilemap, s.owner.x, s.owner.y, actor.x, actor.y) then

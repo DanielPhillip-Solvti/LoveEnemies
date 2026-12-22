@@ -5,6 +5,7 @@ local NavCache = require("src.navcache")
 local Combat = require("src.combat")
 local Actor = require("src.actor")
 local AI = require("src.ai")
+local Boss = require("src.boss")
 local Setup = require("src.setup")
 local Platforms = require("src.platforms")
 local Hazards = require("src.hazards")
@@ -131,11 +132,12 @@ local function ensureNavgraph()
     end
 end
 
-local function spawnEnemy(archetypeId, tx, ty, stats, patrolCfg, isGuard, isAnchored)
+local function spawnEnemy(archetypeId, tx, ty, stats, patrolCfg, isGuard, isAnchored, bossCfg, ignoresBone)
     local def = Archetypes.get(archetypeId)
     local x, y = Setup.getWorldPos(def.id, tx, ty, tilemap)
     local enemy = Actor.new(def, x, y, "enemy", stats)
     enemy.guard = isGuard == true
+    enemy.ignoresBone = ignoresBone == true
     Collision.clampToTilemap(enemy, tilemap)
     local pcfg = patrolCfg or {}
     local ts = Tilemap.TILE_SIZE
@@ -156,6 +158,7 @@ local function spawnEnemy(archetypeId, tx, ty, stats, patrolCfg, isGuard, isAnch
     }
     enemy.ai = AI.new(enemy, navgraph, patrol)
     enemy.ai.anchored = isAnchored == true
+    Boss.attach(enemy, bossCfg, tilemap)
     actors[#actors + 1] = enemy
     enemies[#enemies + 1] = enemy
     return enemy
@@ -239,7 +242,7 @@ local function startLevelFromSetup()
     actors[#actors + 1] = player
 
     for _, sp in ipairs(setup.enemySpawns) do
-        spawnEnemy(sp.archetype, sp.tx, sp.ty, sp.stats, sp.patrol, sp.guard, sp.anchored)
+        spawnEnemy(sp.archetype, sp.tx, sp.ty, sp.stats, sp.patrol, sp.guard, sp.anchored, sp.boss, sp.ignoresBone)
     end
 
     local objCfg = setup.objective
@@ -745,7 +748,7 @@ local function updateGame(dt)
     local threats = bark and bark:getThreats() or nil
     for _, enemy in ipairs(enemies) do
         if enemy.alive and not enemy.captured then
-            local eIntent = enemy.ai:update(dt, player, enemies, tilemap, combat, objective, threats, lure)
+            local eIntent = enemy.ai:update(dt, player, enemies, tilemap, combat, objective, threats, lure, hazards)
             enemy:update(dt, eIntent, tilemap, combat, platforms)
         elseif enemy.captured then
             enemy.vx = 0
@@ -920,11 +923,21 @@ local function drawHUD()
         local label = ("BONE · %s"):format(status)
         local hint = ""
         if status == "CARRIER" then
-            hint = "[F] hold to sniff flee path · hit carrier to drop it"
+            hint = objective.holder.boss and objective.holder.boss:hint()
+                or "[F] hold to sniff flee path · hit carrier to drop it"
         elseif status == "LOOSE" then
             hint = "grab it before a creature does"
         elseif status == "YOU" then
             hint = "carry it to the doghouse"
+        end
+        for _, e in ipairs(enemies) do
+            local boss = e.boss
+            if boss then
+                label = ("%s · ROUND %d/%d · BONE · %s"):format(boss.def.name:upper(), boss.round, #boss.def.rounds, status)
+                if status ~= "DELIVERED" and (boss.enraged or boss.state == "NETTED") then
+                    hint = boss:hint()
+                end
+            end
         end
         local labelW = font:getWidth(label)
         local hintW = font:getWidth(hint)
@@ -1194,6 +1207,9 @@ function love.draw()
 
     -- 4. Actors (squares & circles)
     for _, enemy in ipairs(enemies) do
+        if enemy.boss then
+            enemy.boss:draw(tilemap)
+        end
         enemy:draw(showFullDebug or showStateLabels)
     end
     if player then

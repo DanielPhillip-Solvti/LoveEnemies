@@ -112,6 +112,32 @@ The strategic levels are implemented as built-ins and auto-played in the test su
 - **Strategy · Catapult Heist** — enemies can be launched. The vault door's plate sits inside a caged cup floating above the yard: no path leads in, and the net over the plate holds whatever lands there. Lever B arms two bounce pads aimed into the cup from either side. Toss the toy into the cup and the far ringer walks across the armed pad, is catapulted, steers toward the toy in mid-air and lands in the cage, holding the door open. Inside, a fast sturdy pursuer can't be outrun or shot down, so kite it over the other pad and spend the last toy to catapult it into the cage too. Two toys exactly: throwing one as a plain decoy leaves no way to deal with the pursuer.
 - **Traversal · Spring Circuit** — a no-jump showcase using `walk_ranged`: the player cannot jump at all and must chain three lever-armed bounce pads. Lever A launches vertically onto a mid one-way platform; lever B on the mid platform arms a diagonal up-left pad into a walled vault where the carrier is confined; lever C in the vault arms a rightward pad across a gap onto the doghouse balcony. The diagonal launches require steering left then right in midair, and the return trip to the doghouse must be made while carrying the bone (slightly reduced air control). Falling is recoverable: the levers stay latched and the pads can be re-run. The autoplayer's bounce-pad planner performs a BFS over navgraph areas, matching pad launch edges with accessible latch triggers and predicting landings under fixed air-steering policies.
 
+## 6b. Boss Levels
+
+Decision: boss levels are in scope, inspired by Monster Hunter's read, tire, trap and capture. They sit beside ordinary levels in the menu. The bone is still the goal and no new verbs are added.
+
+**Loop:** *Read* the wind-up and its marked lane, *tire* the boss by making it crash (each crash costs one **puff**; one hit or bark while it is dizzy costs one more), *follow* it as it retreats with a new habit, *net* it once it is worn out in its lair, then *escape* with the bone before the net gives out.
+
+**Rules for every boss**
+- It cannot be shot down, and hits do not shake the bone loose. Only a net does, and only when it is worn out.
+- Every attack has a visible wind-up of about 0.6s or more.
+- Every habit has an answer that cannot run out. Bark always works; the toy is a second option.
+- Mistakes are recoverable: miss the net or lose the bone and it is back with one puff.
+- No gear, loot or long health bars.
+
+**The Charger** (`boss_charger`): round 1 charges straight; round 2 brakes before walls unless barked at mid-charge or excited by the toy; round 3 charges twice, and only the second fails to brake. Two-tile stumps stop a charge but both sides can hop them, so the arena you fought through is also the way home. A charge needs a run-up to count as a crash.
+
+Each boss asks one question, taught in round 1 and complicated twice:
+
+| Boss | Question | Round 1 | Round 2 | Round 3 | Lair net |
+|---|---|---|---|---|---|
+| **Charger** | Where do you stand? | Bait it into a stump | Brakes: bark mid-charge, or toy | Charges twice | Lever |
+| **Leaper** | What is under it when it lands? | Lead it onto a spring | Springs are off: shoot the bell once it is airborne | Lands short of springs and leaps twice: bark mid-leap to shove it, or toy | Shoot a bell |
+| **Burrower** | Where will it come up? | Pull the lever by the rumbling hole | Feints to another hole; bark at the bell | Strikes twice over three holes; shoot the bell | Bark at a bell |
+| **Swooper** | Who else is in the way? | Keep a hedgehog in its lane | Looks first: the hedgehog must arrive after it commits | Swoops twice and looks only once | Stand on the plate, or toy a hedgehog onto it |
+
+The chase home changes too: the Charger runs you down, the Leaper lands ahead of you (springs still throw it), the Burrower comes up where you will be if you keep running, and the Swooper can be led into a stump.
+
 ## 7. Level Design Rules
 
 - **The level must require enemy positioning to reach or escape with the bone.** Decorative guards or optional traps are not enough.
@@ -131,7 +157,7 @@ The following are intentionally not part of the current design and should not be
 - Power-ups, Mario-style boxes, temporary super-speed or ranged unlocks, and reward-token pipelines.
 - Mayhem/Notoriety meters, chain-reaction prop physics, and physics-sandbox scoring.
 - Separate game modes or genres (delivery scoring, party fighter, detective adventure, tower defense, roguelite, runner, turn-based tactics, cozy mission game).
-- Boss/district campaign structure and the associated fictional creature roster.
+- District campaign structure and a fictional creature roster. (Boss levels are now in scope, see 6b; parked ideas are in `roadmap.md`.)
 - Capture-only or no-attack trial rules, alternate win conditions, and a second objective type.
 - Expanding the verb set beyond bark, lure, net, interact, and ordinary attacks until the four strategic levels prove the current loop.
 

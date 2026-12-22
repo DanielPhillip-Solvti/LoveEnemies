@@ -295,7 +295,7 @@ function Collision.resolveActorOverlaps(actors, tilemap)
             if a.alive then
                 for j = i + 1, n do
                     local b = actors[j]
-                    if b.alive then
+                    if b.alive and not a.passThrough and not b.passThrough then
                         local dx = b.x - a.x
                         local dy = b.y - a.y
                         local minDist = (a.halfW + b.halfW) + 2.0
