@@ -167,6 +167,8 @@ PLANS.leaper = {
                 self:runTo(intent, e.x + (e.x > mid and -150 or 150)) -- not under it at takeoff
             elseif math.abs(wait - e.x) > 110 then
                 self:runTo(intent, wait)
+            elseif b.round == 3 then
+                self:runTo(intent, e.x + (p.x < e.x and -130 or 130)) -- it sits by the spring: stay close
             end
         end
     end,

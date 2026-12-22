@@ -145,10 +145,10 @@ function Bark:update(dt, player, barkHeld, actors, hazards)
                 if ring.prevRadius < ring.radius then
                     for _, actor in ipairs(actors) do
                         if actor.alive and actor.team == "enemy" and not ring.hit[actor.id] then
-                            local d = dist(ring.x, ring.y, actor.x, actor.y)
-                            local crossed = (d <= ring.radius)
-                                and (d > ring.prevRadius or (d <= 0.001 and ring.prevRadius <= 0.001))
-                            if crossed then
+                            local d = math.max(0, dist(ring.x, ring.y, actor.x, actor.y) - (actor.hearing or 0))
+                            -- ring.hit already limits this to once per ring. Do not also ask
+                            -- for d > prevRadius: something rushing in can skip past the edge.
+                            if d <= ring.radius then
                                 ring.hit[actor.id] = true
                                 self:pushActor(ring, actor)
                             end

@@ -18,17 +18,20 @@ function Leaper:roundHint()
     elseif self.round == 2 then
         return "the springs are off: shoot the bell once it is in the air"
     end
-    return "it lands short of springs now: bark mid-leap to shove it onto one"
+    return "it dodges springs now: stay near one and bark while it's in the air"
 end
 
--- The spring under x (within reach of the boss's body), if it is armed.
+-- The nearest armed spring under x (within reach of the boss's body).
 function Leaper:springNear(x, margin)
+    local best
     for _, h in ipairs(self.hazards.list) do
         if h.kind == "bounce" and self.hazards:getChannelActive(h)
-           and math.abs(h.x - x) < h.w * 0.5 + self.enemy.halfW + margin then
-            return h
+           and math.abs(h.x - x) < h.w * 0.5 + self.enemy.halfW + margin
+           and (not best or math.abs(h.x - x) < math.abs(best.x - x)) then
+            best = h
         end
     end
+    return best
 end
 
 function Leaper:clampTarget(x)
@@ -39,12 +42,16 @@ function Leaper:clampTarget(x)
     return math.max(a.x1 + 40, math.min(a.x2 - 40, x))
 end
 
--- Mid-leap it has nothing to brace against: a bark shoves its landing spot away.
+-- Mid-leap it has nothing to brace against: a bark makes it fluff the landing and
+-- come down on the nearest armed spring, whichever side the bark came from. With
+-- no spring close by, it is only shoved away.
 function Leaper:onEcho()
     if self.state == "LEAP" then
         if not self.shoved then
             self.shoved = true
-            self.targetX = self:clampTarget(self.targetX + sign(self.targetX - self.playerX) * self.def.shove)
+            local spring = self:springNear(self.targetX, self.def.startleReach)
+            self.targetX = spring and spring.x
+                or self:clampTarget(self.targetX + sign(self.targetX - self.playerX) * self.def.shove)
         end
         return true
     end
@@ -196,6 +203,7 @@ end
 
 -- Springs only catch it on the way down from a leap, never while walking.
 function Leaper:afterState()
+    self.enemy.hearing = self.state == "LEAP" and self.def.hearing or 0
     if not (self.state == "LEAP" and self.falling) and self.state ~= "FLUNG" then
         self.enemy.bounceCooldown = 0.3
     elseif self.state == "FLUNG" then
