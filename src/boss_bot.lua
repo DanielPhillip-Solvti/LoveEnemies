@@ -56,7 +56,10 @@ end
 -- Hop over a charge that is about to arrive. Returns true while dodging.
 function BossBot:dodge(intent)
     local p, e, b = self.sim.player, self.boss.enemy, self.boss
-    if b.state ~= "CHARGE" then
+    if b.highPass and (b.state == "CHARGE" or b.state == "DIVE") then
+        intent.jumpPressed, intent.jumpHeld = false, false -- stay down under a high pass
+        return true
+    elseif b.state ~= "CHARGE" then
         return false
     end
     local gap = (p.x - e.x) * b.dir - (p.halfW + e.halfW)
@@ -163,11 +166,42 @@ PLANS.charger = {
     dodge = dodgeCharger,
 }
 
+-- Runs from x towards whichever side has more room, and sticks with that side.
+function BossBot:flee(intent, x, dist)
+    local p, a = self.sim.player, self.boss:area()
+    if not self.fleeDir or self.sim.elapsed - (self.fleeAt or 0) > 0.5 then
+        self.fleeDir = (p.x - a.x1 > a.x2 - p.x) and -1 or 1
+    end
+    self.fleeAt = self.sim.elapsed
+    if math.abs(p.x - x) < dist then
+        self:runTo(intent, p.x + self.fleeDir * 100)
+    end
+end
+
+-- Jumps the tongue just before it lashes. Returns true while it is winding up.
+local function dodgeTongue(self, intent)
+    local p, b = self.sim.player, self.boss
+    if b.move ~= "tongue" or b.state ~= "WINDUP" then
+        return false
+    end
+    if b.windupTime - b.timer < 0.22 then
+        intent.jumpPressed, intent.jumpHeld = p.onGround, true
+    end
+    return true
+end
+
 PLANS.leaper = {
     fight = function(self, intent)
         local p, e, b = self.sim.player, self.boss.enemy, self.boss
         local spring = self.spring
-        if b.state == "LEAP" and spring then
+        if dodgeTongue(self, intent) then
+            return
+        elseif b.state == "LEAP" and b.move == "high" and b.falling and not b.shoved then
+            self:flee(intent, b.targetX, 170)
+        elseif b.state == "LEAP" and b.move == "skip" and not b.shoved then
+            self:flee(intent, b.targetX, 9999)
+            intent.barkHeld = b.round == 3 and b.timer < 0.15
+        elseif b.state == "LEAP" and spring then
             local side = p.x < spring.x and -1 or 1
             if b.round == 3 and not b.shoved then
                 -- Bark from beyond its landing spot, early enough to reach it.
@@ -210,7 +244,9 @@ PLANS.leaper = {
     -- Keep running; double back only if its landing spot is just ahead.
     dodge = function(self, intent)
         local p, b = self.sim.player, self.boss
-        if b.state == "LEAP" then
+        if dodgeTongue(self, intent) then
+            return
+        elseif b.state == "LEAP" then
             local ahead = (p.x - b.targetX)
             if ahead > 0 and ahead < 230 then
                 intent.moveX = 1
@@ -226,8 +262,10 @@ PLANS.burrower = {
             -- No lid for this one: keep near the middle, then get clear.
             local a = b:area()
             local mid = (a.x1 + a.x2) * 0.5
-            if b.state == "WINDUP" then
-                self:runTo(intent, b.targetX + (b.targetX > mid and -170 or 170))
+            if b.state == "WINDUP" or b.state == "BRAKE" then
+                self:flee(intent, b.targetX, 170)
+            elseif math.abs(p.x - mid) > 60 then
+                self:runTo(intent, mid)
             end
             return
         end
@@ -296,9 +334,11 @@ PLANS.swooper = {
                 intent.jumpPressed, intent.jumpHeld = p.onGround, true
             end
         elseif b.move == "drop" and (b.state == "WINDUP" or b.state == "DROP") then
-            if math.abs(p.x - b.dropX) < 90 then
+            if b.windupTime - b.timer < 0.45 and math.abs(p.x - b.dropX) < 90 then
                 self:runTo(intent, b.dropX + (b.dropX > (a.x1 + a.x2) * 0.5 and -130 or 130))
             end
+        elseif b.state == "VOLLEY" or (b.move == "feathers" and b.state == "WINDUP" and b.windupTime - b.timer < 0.2) then
+            self:flee(intent, p.x, 1)
         elseif b.state == "WINDUP" and b.round > 1 and b.move == "swoop" then
             -- The lane is fixed now: bring the hedgehog into it.
             if math.abs(p.x - hog.x) > 170 then
@@ -353,6 +393,19 @@ function BossBot:hopThreats(intent)
         local gap = p.x - x
         local closing = vx - p.vx
         return gap * closing > 0 and math.abs(gap) / math.abs(closing) < 0.16
+    end
+    -- Falling rocks: into the nearest gap, then stay put.
+    local near
+    for _, rock in ipairs(b.rocks) do
+        if not near or math.abs(rock.x - p.x) < math.abs(near.x - p.x) then
+            near = rock
+        end
+    end
+    if near then
+        local dx = p.x - near.x
+        intent.moveX = math.abs(dx) < 40 and (dx < 0 and -1 or 1) or 0
+        intent.jumpPressed, intent.jumpHeld = false, false
+        return
     end
     for _, w in ipairs(b.waves) do
         if not w.hit and soon(w.x + w.dir * 20, w.dir * b.def.wave.speed) then

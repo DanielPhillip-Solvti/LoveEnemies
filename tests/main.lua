@@ -1992,9 +1992,11 @@ test("boss swooper: from round 2 it looks first, so the creature must arrive lat
     local sim, boss = bossSim("boss_swooper")
     local hog = sim.enemies[3]
     bossRound(boss, 2, 1800)
-    expect(not bossStep(sim, 10, { pinX = 1600, stop = isState("DIVE"), intent = function()
+    expect(not bossStep(sim, 10, { pinX = 1600, intent = function()
         hog.x = 1660
-    end }), "it should not commit to a blocked lane")
+    end, stop = function()
+        return boss.state == "DIVE" and boss.move == "swoop"
+    end }), "it should not commit a swoop to a blocked lane")
     expect(bossStep(sim, 10, { pinX = 1600, stop = isState("DIZZY"), intent = function()
         local committed = boss.state == "WINDUP" or boss.state == "DIVE" or boss.state == "CHARGE"
         hog.x = committed and 1660 or 2020
@@ -2227,6 +2229,136 @@ test("boss charger: every attack needs its own dodge and timing", function()
     expect(not hitAt("gore", run(-1, 0.4)), "slipping behind should beat a swipe")
     expect(not hitAt("pounce", run(-1, 0.6)), "running underneath should beat a pounce")
     expect(hitAt("charge", run(-1, 0.6)), "but running at a charge should not")
+end)
+
+test("boss: the other kinds' attacks each need their own dodge and timing too", function()
+    -- Plays one attack against a free-moving player. `act` gets the time since the
+    -- tell began and returns an intent. Returns when they were hit, or nil.
+    local START = {
+        boss_leaper = { boss = 1290, leap = 1490, skip = 1490, high = 1490, tongue = 1490 },
+        boss_burrower = { boss = 1600, hole = 1430, ambush = 1260, quake = 1640, rocks = 1640 },
+        boss_swooper = { boss = 1000, swoop = 760, drop = 760, feathers = 760, loop = 760 },
+    }
+    local function hitAt(id, move, act)
+        local sim, boss, e = bossSim(id)
+        local p = sim.player
+        for i = 2, #sim.enemies do
+            sim.enemies[i].alive = false
+        end
+        bossRound(boss, id == "boss_swooper" and 1 or 2, START[id].boss)
+        p.x, p.y = START[id][move], 533
+        boss.wait = 0.3
+        local began, quiet = nil, 0
+        for _ = 1, 60 * 9 do
+            forceMove(boss, move)
+            boss.chain, boss.feints, boss.specials = 0, 0, 0
+            if boss.state == "WINDUP" then
+                began = began or sim.elapsed
+            end
+            sim:step(1 / 60, act(began and sim.elapsed - began or -1))
+            if p.hp < p.maxHp then
+                return sim.elapsed
+            elseif began and boss.state == "PROWL" and #boss.rocks == 0 then
+                boss.wait = 99
+                quiet = quiet + 1
+                if quiet > 75 then
+                    return nil -- long enough for waves and feathers to pass
+                end
+            end
+        end
+        expect(began, id .. ": never saw a " .. move)
+    end
+    local function jump(at)
+        return function(t)
+            return { jumpHeld = t >= at and t < at + 0.35, jumpPressed = t >= at and t < at + 0.02 }
+        end
+    end
+    local function run(from, seconds)
+        return function(t)
+            return { moveX = t >= from and t < from + (seconds or 99) and 1 or 0 }
+        end
+    end
+    -- Clear the landing spot, then jump the shockwaves.
+    local function dashThenJump(from)
+        local dash, hop = run(from, 0.6), jump(from + 0.62)
+        return function(t)
+            local intent = hop(t)
+            intent.moveX = dash(t).moveX
+            return intent
+        end
+    end
+    local STEP, DASH = 0.18, 0.6
+    local cases = {
+        -- { boss, attack, what beats it, what beats another attack but not this one }
+        { "boss_leaper", "leap", run(0.7, DASH), jump(0.45) },
+        { "boss_leaper", "skip", run(0.2), run(0.7, DASH) },
+        { "boss_leaper", "high", dashThenJump(1.1), run(0.7, DASH) },
+        { "boss_leaper", "tongue", jump(0.45), run(0) },
+        { "boss_burrower", "hole", run(0.2, DASH), jump(0.8) },
+        { "boss_burrower", "ambush", run(0.2), run(0.2, DASH) },
+        { "boss_burrower", "quake", jump(0.8), run(0.2) },
+        { "boss_burrower", "rocks", run(1.2, STEP), jump(0.8) },
+        { "boss_swooper", "swoop", jump(1.5), run(0.6, STEP) },
+        { "boss_swooper", "drop", run(0.6, STEP), jump(1.5) },
+        { "boss_swooper", "feathers", run(1.0), run(0.6, STEP) },
+        { "boss_swooper", "loop", jump(3.1), jump(1.5) },
+    }
+    for _, c in ipairs(cases) do
+        local id, move, right, wrong = c[1], c[2], c[3], c[4]
+        local name = id .. " " .. move
+        expect(hitAt(id, move, run(99)), name .. " should punish standing still")
+        expect(not hitAt(id, move, right), name .. " should lose to its own dodge")
+        expect(hitAt(id, move, wrong), name .. " should beat another attack's dodge")
+    end
+end)
+
+test("boss leaper: a stump blocks its tongue", function()
+    local function lashed(px, bx)
+        local sim, boss = bossSim("boss_leaper")
+        bossRound(boss, 1, bx)
+        sim.player.x, sim.player.y = px, 533
+        boss.tilemap, boss.dir = sim.tilemap, -1
+        boss:lash(sim.player)
+        return sim.player.hp < sim.player.maxHp
+    end
+    -- The first stump covers x 384 to 448.
+    expect(lashed(500, 640), "the tongue should reach along open ground")
+    expect(not lashed(340, 640), "but not through a stump")
+end)
+
+test("boss: a hint stays up until its attack is over", function()
+    local sim, boss = bossSim("boss_swooper")
+    boss.move = "feathers"
+    boss:setState("VOLLEY")
+    expect(boss:hint() == boss.MOVE_HINTS.feathers, "feathers in the air still need their hint")
+    boss:setState("PROWL")
+    expect(boss:hint() == boss:roundHint(), "then the round's own hint returns")
+    sim, boss = bossSim("boss_burrower")
+    boss.move = "rocks"
+    boss:setState("BRAKE")
+    boss.rocks = { { x = 0, t = 0 } }
+    expect(boss:hint() == boss.MOVE_HINTS.rocks, "so do falling rocks")
+end)
+
+test("boss leaper: a spring still catches every kind of leap", function()
+    for _, move in ipairs({ "leap", "skip", "high" }) do
+        local sim, boss = bossSim("boss_leaper")
+        bossRound(boss, 1, 820)
+        forceMove(boss, move)
+        expect(bossStep(sim, 8, { pinX = 688, pinY = 440, stop = isState("DIZZY") }), "a spring should catch a " .. move)
+    end
+end)
+
+test("boss burrower: a shut lid stops a quake and a rockfall as well", function()
+    for _, move in ipairs({ "quake", "rocks" }) do
+        local sim, boss = bossSim("boss_burrower")
+        bossRound(boss, 3, 2300)
+        forceMove(boss, move)
+        expect(bossStep(sim, 8, { pinX = 2300, stop = isState("WINDUP") }), "it should rumble")
+        sim.hazards:setChannelPulse(boss.hole.channel, 1.5)
+        expect(bossStep(sim, 2, { pinX = 2300, stop = isState("DIZZY") }), "the lid should stop a " .. move)
+        expect(#boss.waves == 0 and #boss.rocks == 0, "and nothing should come out")
+    end
 end)
 
 test("boss burrower: an ambush comes up under the player and ignores lids", function()

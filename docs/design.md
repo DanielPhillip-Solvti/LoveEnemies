@@ -141,9 +141,9 @@ Each boss asks one question, taught in round 1 and complicated twice:
 | Boss | Specials | How to tell them apart |
 |---|---|---|
 | **Charger** | *Stomp*: shockwaves on a beat, two or three times; jump in rhythm. *Lunge*: a false start, then a faster charge that cannot brake; hold the jump, then go early. *Horn swipe*: stalks you, then swipes too tall to jump; back away or slip behind it. *Pounce*: a high arc; stay low and leave the marker | Low band along the ground; a short lane; a tall box in front of it; a square on the ground that follows you until takeoff |
-| **Leaper** | *Skip*: low and quick. *High leap*: long hang time, lands with shockwaves. A spring catches any of them | Marker size; low band around the marker |
-| **Burrower** | *Ambush*: comes up under you and no lid stops it. *Quake*: a hole eruption with shockwaves; the lid still works. Zero to two feints | Rumble away from any hole; low band |
-| **Swooper** | *Drop*: straight down, and a hedgehog underneath still knocks it out. *Feathers*: a fan of three shots | A column; three lines |
+| **Leaper** | *Leap* lands where you stood: leave the marker. *Skip*: three quick hops, each re-aimed, so keep running. *High leap*: the marker follows you until it starts to fall, so move late, then jump the shockwaves. *Tongue*: too fast to outrun, so jump it or put a stump in the way. A spring catches any leap | Marker size; a marker that follows you; a long low strip for the tongue |
+| **Burrower** | *Ambush*: two or three strikes in a row under you, no lid stops them, so keep running. *Quake*: a hole eruption with shockwaves to jump. *Rockfall*: a hole eruption that drops a row of rocks, one right over you, so step into a gap and stay put. The lid stops both hole eruptions. Zero to two feints | Rumble away from any hole; low band; a thin column above the hole, then a mark under each rock |
+| **Swooper** | *Drop*: straight down, so sidestep once the mark stops; a hedgehog underneath still knocks it out. *Feathers*: a stream of five, each aimed where you are, so keep running. *Loop*: a high pass that catches jumpers, then a low one back, so stay down and then jump | A column; an aiming line with a closing ring; a raised lane |
 
 A boss's attacks should differ in the *movement* they ask for and in their *beat*, not only in how they look. The Charger is the model: one jump beats only its charge and lunge, at times that do not overlap, and a test (`every attack needs its own dodge and timing`) tries each dodge against each attack.
 

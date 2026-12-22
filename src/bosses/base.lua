@@ -157,17 +157,19 @@ function Boss:drawWaves()
 end
 
 -- The tell for waves: a low band along the ground on both sides.
+-- How far something can travel along the ground before a wall stops it.
+function Boss:groundReach(x, floorY, dir, maxDist)
+    local d = 0
+    while d < maxDist and not waveBlocked(self.tilemap, x + dir * d, floorY) do
+        d = d + 8
+    end
+    return math.min(d, maxDist)
+end
+
 function Boss:drawWaveZone(x, floorY, progress)
     local w = self.def.wave
-    local ends = {}
-    for i, dir in ipairs({ -1, 1 }) do
-        local d = 0
-        while d < w.reach and not waveBlocked(self.tilemap, x + dir * d, floorY) do
-            d = d + 8
-        end
-        ends[i] = x + dir * math.min(d, w.reach)
-    end
-    self.drawZone(ends[1], floorY - w.height, ends[2] - ends[1], w.height, progress)
+    local left, right = self:groundReach(x, floorY, -1, w.reach), self:groundReach(x, floorY, 1, w.reach)
+    self.drawZone(x - left, floorY - w.height, left + right, w.height, progress)
 end
 
 function Boss:roundDef()
@@ -189,19 +191,24 @@ end
 -- Shared hints; kinds answer for their own rounds in roundHint/enragedHint.
 Boss.MOVE_HINTS = {} -- shown while winding up a special attack
 
+-- True while the current attack still has to be dodged, so its hint stays up.
+function Boss:attacking()
+    return self.state == "WINDUP"
+end
+
 function Boss:hint()
     local st = self.state
     if st == "NETTED" then
         return "the net won't hold for long: grab the bone and run home"
     elseif self.enraged then
-        return st == "WINDUP" and self.MOVE_HINTS[self.move] or self:enragedHint()
+        return self:attacking() and self.MOVE_HINTS[self.move] or self:enragedHint()
     elseif st == "WORN" then
         return "worn out! " .. self.netHint
     elseif st == "DIZZY" then
         return "dizzy: hit it or bark to tire it further"
     elseif st == "RETREAT" then
         return "it's falling back: follow it"
-    elseif st == "WINDUP" and self.MOVE_HINTS[self.move] then
+    elseif self:attacking() and self.MOVE_HINTS[self.move] then
         return self.MOVE_HINTS[self.move]
     end
     return self:roundHint()
@@ -212,6 +219,7 @@ end
 
 function Boss:setCarrier(flag)
     if not flag and self.enemy.captured then
+        self.waves, self.rocks = {}, {}
         self:setState("NETTED")
     elseif flag and self.enraged then
         -- It got the bone back: one puff left, back to the last area.
@@ -409,6 +417,7 @@ function Boss:update(dt, player, enemies, tilemap, combat, objective, _, lure, h
     self.timer = self.timer + dt
     self.hazards = hazards
     self.tilemap = tilemap
+    self.player = player
     self.playerX, self.playerY = player.x, player.y
     if self.enraged then
         self.chaseTime = (self.chaseTime or 0) + dt
