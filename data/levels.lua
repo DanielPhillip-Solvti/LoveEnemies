@@ -1636,7 +1636,7 @@ return {
                     { kind = "hill", layer = "background", x = 900, y = 540, scale = 2.2, flip = false },
                     { kind = "tree", layer = "midground", x = 1632, y = 462, scale = 1.0, flip = false },
                 },
-                autoplayTimeLimit = 150,
+                autoplayTimeLimit = 180,
                 objective = { enabled = true, carrierIndex = 1, doghouse = { tx = 4, ty = 17 } },
                 lure = { enabled = true, uses = 3, cooldown = 0.8, lifetime = 4, range = 620, noticeRadius = 620, flightSpeed = 1200 }
             }
@@ -1697,7 +1697,7 @@ return {
                     { kind = "hill", layer = "background", x = 900, y = 540, scale = 2.2, flip = false },
                     { kind = "tree", layer = "midground", x = 1632, y = 462, scale = 1.0, flip = false },
                 },
-                autoplayTimeLimit = 150,
+                autoplayTimeLimit = 180,
                 objective = { enabled = true, carrierIndex = 1, doghouse = { tx = 4, ty = 17 } },
                 lure = { enabled = true, uses = 3, cooldown = 0.8, lifetime = 4, range = 620, noticeRadius = 620, flightSpeed = 1200 }
             }
@@ -1751,7 +1751,7 @@ return {
                     { kind = "hill", layer = "background", x = 900, y = 540, scale = 2.2, flip = false },
                     { kind = "tree", layer = "midground", x = 1632, y = 462, scale = 1.0, flip = false },
                 },
-                autoplayTimeLimit = 150,
+                autoplayTimeLimit = 180,
                 objective = { enabled = true, carrierIndex = 1, doghouse = { tx = 4, ty = 17 } },
                 lure = { enabled = true, uses = 3, cooldown = 0.8, lifetime = 4, range = 620, noticeRadius = 620, flightSpeed = 1200 }
             }

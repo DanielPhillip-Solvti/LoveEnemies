@@ -110,6 +110,33 @@ end
 -- trap once it is worn out, dodge(self, intent) runs on top while carrying.
 local PLANS = {}
 
+-- The Charger's attacks each need their own movement. Returns true if handled.
+local function dodgeCharger(self, intent)
+    local p, e, b = self.sim.player, self.boss.enemy, self.boss
+    local a = b:area()
+    if b.move == "gore" and (b.state == "WINDUP" or b.state == "STALK") then
+        if b.state == "WINDUP" then
+            -- Out of reach if there is room behind us, otherwise past it.
+            local room = b.dir > 0 and a.x2 - e.x or e.x - a.x1
+            self:runTo(intent, e.x + b.dir * (room > 260 and 230 or -90))
+        end
+        return true
+    elseif b.state == "POUNCE" then
+        if math.abs(p.x - b.targetX) < 95 then
+            -- Away from the marker, preferring to run underneath it.
+            intent.moveX = p.x + b.dir * 5 < b.targetX and -1 or (e.x < p.x and -1 or 1)
+            if self.sim.objective.holder == p then
+                intent.moveX = p.x > b.targetX and 1 or -1
+            end
+        end
+        intent.jumpPressed, intent.jumpHeld = false, false
+        return true
+    elseif b.move == "pounce" and b.state == "WINDUP" then
+        return true
+    end
+    return self:dodge(intent)
+end
+
 PLANS.charger = {
     fight = function(self, intent)
         local p, e, b = self.sim.player, self.boss.enemy, self.boss
@@ -122,7 +149,7 @@ PLANS.charger = {
         if b.state == "CHARGE" and b:canBrake() and math.abs(p.x - e.x) < BARK_RANGE then
             self:tapBark(intent)
         end
-        self:dodge(intent)
+        dodgeCharger(self, intent)
     end,
     net = function(self, intent)
         local e = self.boss.enemy
@@ -133,7 +160,7 @@ PLANS.charger = {
             intent.interact = true
         end
     end,
-    dodge = BossBot.dodge,
+    dodge = dodgeCharger,
 }
 
 PLANS.leaper = {
@@ -195,12 +222,21 @@ PLANS.leaper = {
 PLANS.burrower = {
     fight = function(self, intent)
         local sim, p, b = self.sim, self.sim.player, self.boss
+        if b.move == "ambush" then
+            -- No lid for this one: keep near the middle, then get clear.
+            local a = b:area()
+            local mid = (a.x1 + a.x2) * 0.5
+            if b.state == "WINDUP" then
+                self:runTo(intent, b.targetX + (b.targetX > mid and -170 or 170))
+            end
+            return
+        end
         local hole = b.hole or b:pickHole(p.x)
         if not hole or b.state == "DIZZY" then
             return
         end
         local left = b.windupTime and b.windupTime - b.timer or 9
-        local real = b.state == "WINDUP" and (not b:roundDef().feints or b.feinted)
+        local real = b.state == "WINDUP" and (b.feints or 0) == 0
         if b.round == 1 then
             local lever = self:find("lever", hole.channel, hole.x)
             if self:runTo(intent, lever.x) and real and not b:lidShut(hole) and left < 0.8 then
@@ -259,7 +295,11 @@ PLANS.swooper = {
             if crossing and math.abs(dx) < 70 then
                 intent.jumpPressed, intent.jumpHeld = p.onGround, true
             end
-        elseif b.state == "WINDUP" and b.round > 1 then
+        elseif b.move == "drop" and (b.state == "WINDUP" or b.state == "DROP") then
+            if math.abs(p.x - b.dropX) < 90 then
+                self:runTo(intent, b.dropX + (b.dropX > (a.x1 + a.x2) * 0.5 and -130 or 130))
+            end
+        elseif b.state == "WINDUP" and b.round > 1 and b.move == "swoop" then
             -- The lane is fixed now: bring the hedgehog into it.
             if math.abs(p.x - hog.x) > 170 then
                 self:runTo(intent, hog.x)
@@ -306,8 +346,30 @@ function BossBot:decide(dt)
     return intent
 end
 
+-- Shockwaves and shots: jump whatever is about to arrive. Runs after every plan.
+function BossBot:hopThreats(intent)
+    local p, b = self.sim.player, self.boss
+    local function soon(x, vx)
+        local gap = p.x - x
+        local closing = vx - p.vx
+        return gap * closing > 0 and math.abs(gap) / math.abs(closing) < 0.16
+    end
+    for _, w in ipairs(b.waves) do
+        if not w.hit and soon(w.x + w.dir * 20, w.dir * b.def.wave.speed) then
+            intent.jumpPressed, intent.jumpHeld = p.onGround or p.vy > 150, true
+        end
+    end
+    for _, s in ipairs(self.sim.combat.projectiles) do
+        if s.team == "enemy" and s.alive and math.abs(s.y - p.y) < 50 and soon(s.x, s.vx) then
+            intent.jumpPressed, intent.jumpHeld = p.onGround, true
+        end
+    end
+end
+
 function BossBot:update(dt)
-    return self:decide(dt)
+    local intent = self:decide(dt)
+    self:hopThreats(intent)
+    return intent
 end
 
 return BossBot

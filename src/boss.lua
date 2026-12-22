@@ -49,6 +49,8 @@ function Boss.attach(enemy, cfg, tilemap)
     self.enraged = false
     self.dir = -1
     self.crashes = 0
+    self.waves = {}
+    self.bag = {}
     self:setState("PROWL")
     if self.onAttach then
         self:onAttach(tilemap)

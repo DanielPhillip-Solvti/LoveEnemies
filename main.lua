@@ -1209,6 +1209,7 @@ function love.draw()
     for _, enemy in ipairs(enemies) do
         if enemy.boss then
             enemy.boss:draw(tilemap)
+            enemy.boss:drawWaves()
         end
         enemy:draw(showFullDebug or showStateLabels)
     end
