@@ -61,10 +61,26 @@ function Boss:drawMove()
                     break
                 end
             end
+            self.specials = 0
             return moves[1], true
         end
     end
-    return table.remove(self.bag), false
+    -- However many specials a round has, never more than three before the
+    -- signature gives the player another chance to tire it.
+    local signature = moves[1]
+    if (self.specials or 0) >= 3 and self.bag[#self.bag] ~= signature then
+        self.specials = 0
+        for i, move in ipairs(self.bag) do
+            if move == signature then
+                table.remove(self.bag, i)
+                break
+            end
+        end
+        return signature, false
+    end
+    local move = table.remove(self.bag)
+    self.specials = move == signature and 0 or (self.specials or 0) + 1
+    return move, false
 end
 
 -- 0 when fresh, 1 when nearly worn out (or late in the chase home).

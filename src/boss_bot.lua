@@ -110,6 +110,33 @@ end
 -- trap once it is worn out, dodge(self, intent) runs on top while carrying.
 local PLANS = {}
 
+-- The Charger's attacks each need their own movement. Returns true if handled.
+local function dodgeCharger(self, intent)
+    local p, e, b = self.sim.player, self.boss.enemy, self.boss
+    local a = b:area()
+    if b.move == "gore" and (b.state == "WINDUP" or b.state == "STALK") then
+        if b.state == "WINDUP" then
+            -- Out of reach if there is room behind us, otherwise past it.
+            local room = b.dir > 0 and a.x2 - e.x or e.x - a.x1
+            self:runTo(intent, e.x + b.dir * (room > 260 and 230 or -90))
+        end
+        return true
+    elseif b.state == "POUNCE" then
+        if math.abs(p.x - b.targetX) < 95 then
+            -- Away from the marker, preferring to run underneath it.
+            intent.moveX = p.x + b.dir * 5 < b.targetX and -1 or (e.x < p.x and -1 or 1)
+            if self.sim.objective.holder == p then
+                intent.moveX = p.x > b.targetX and 1 or -1
+            end
+        end
+        intent.jumpPressed, intent.jumpHeld = false, false
+        return true
+    elseif b.move == "pounce" and b.state == "WINDUP" then
+        return true
+    end
+    return self:dodge(intent)
+end
+
 PLANS.charger = {
     fight = function(self, intent)
         local p, e, b = self.sim.player, self.boss.enemy, self.boss
@@ -122,7 +149,7 @@ PLANS.charger = {
         if b.state == "CHARGE" and b:canBrake() and math.abs(p.x - e.x) < BARK_RANGE then
             self:tapBark(intent)
         end
-        self:dodge(intent)
+        dodgeCharger(self, intent)
     end,
     net = function(self, intent)
         local e = self.boss.enemy
@@ -133,7 +160,7 @@ PLANS.charger = {
             intent.interact = true
         end
     end,
-    dodge = BossBot.dodge,
+    dodge = dodgeCharger,
 }
 
 PLANS.leaper = {

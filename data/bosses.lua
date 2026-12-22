@@ -17,6 +17,11 @@ return {
         overshoot = 220,       -- runs this far past its target, so stay near a wall to make it crash
         maxCharge = 900,
         lungeRun = 130,        -- how far a false start goes
+        lungeBoost = 1.25,     -- the charge after a false start is this much faster
+        windupScale = { stomp = 1.25, pounce = 0.8 }, -- slower and quicker tells than a charge
+        stompGap = 0.95,       -- seconds between stomps; `beats` is how many
+        gore = { stalkSpeed = 260, stalkTime = 2.2, startRange = 105, windup = 0.70, reach = 120, height = 230, damage = 26, knockback = 420 },
+        pounce = { vy = 560, range = 520, lead = 0.8 }, -- about 1s in the air
         wave = { speed = 340, reach = 460, height = 26, damage = 14, knockback = 220 }, -- ground shockwaves; jump them
         minCrashRun = 80,      -- a shorter run-up than this is a harmless bump
         brakeDistance = 90,
@@ -28,11 +33,11 @@ return {
         -- brakes: stops before walls unless spooked by a bark or excited by the toy
         -- double: one or two more charges follow the first; only the first can brake
         rounds = {
-            { puff = 3, prowlTime = 1.1, windup = 0.85, speed = 430, moves = { "charge", "charge", "stomp" } },
-            { puff = 4, prowlTime = 0.8, windup = 0.78, speed = 470, brakes = true, moves = { "charge", "charge", "stomp", "lunge" } },
-            { puff = 5, prowlTime = 0.55, windup = 0.7, speed = 510, brakes = true, double = true, secondWindup = 0.60, moves = { "charge", "charge", "stomp", "lunge" } },
+            { puff = 3, prowlTime = 1.1, windup = 0.85, speed = 430, beats = 2, moves = { "charge", "charge", "stomp", "gore" } },
+            { puff = 4, prowlTime = 0.8, windup = 0.78, speed = 470, brakes = true, beats = 2, moves = { "charge", "charge", "stomp", "gore", "pounce", "lunge" } },
+            { puff = 5, prowlTime = 0.55, windup = 0.7, speed = 510, brakes = true, double = true, secondWindup = 0.60, beats = 3, moves = { "charge", "charge", "stomp", "gore", "pounce", "lunge" } },
         },
-        enraged = { runSpeed = 330, fetchSpeed = 200, chargeRange = 420, windup = 0.60, speed = 460, dizzyTime = 1.6, rest = 0.5, heatTime = 12, moves = { "charge", "charge", "stomp" } },
+        enraged = { runSpeed = 330, fetchSpeed = 200, chargeRange = 420, windup = 0.60, speed = 460, dizzyTime = 1.6, rest = 0.5, heatTime = 12, moves = { "charge", "pounce", "stomp" } },
     },
 
     leaper = {

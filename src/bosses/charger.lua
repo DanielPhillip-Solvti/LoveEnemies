@@ -1,4 +1,5 @@
 -- The Charger: where do you stand? Bait a charge into a stump.
+local Combat = require("src.combat")
 local Boss = require("src.bosses.base")
 
 local Charger = Boss.extend()
@@ -8,8 +9,10 @@ local sign = Boss.sign
 Charger.netHint = "net it in its lair with the lever"
 
 Charger.MOVE_HINTS = {
-    stomp = "it's rearing up: jump the shockwaves",
-    lunge = "a short lane is a false start: the real charge comes next",
+    stomp = "it's rearing up: jump each shockwave, in rhythm",
+    lunge = "a short lane is a false start: hold your jump, a faster charge follows",
+    gore = "horns up, too tall to jump: back away or slip behind it",
+    pounce = "it's crouching to pounce: stay low and run out from under it",
 }
 
 function Charger:enragedHint()
@@ -34,12 +37,21 @@ function Charger:onEcho()
     end
 end
 
--- charge: down the lane. lunge: a false start, then a real charge. stomp: waves.
+-- Each attack asks for a different movement on a different beat:
+--   charge  down the lane              jump over it, late
+--   lunge   a false start, then faster hold the jump, then go early
+--   stomp   waves on a beat            jump in rhythm
+--   gore    stalks, then a tall swipe  back away, or get behind it
+--   pounce  a high arc onto the player stay low and leave the marker
 function Charger:startMove(player, duration)
     local opener
     self.move, opener = self:drawMove()
     self.chain = self.move == "charge" and self:rollChain(opener) or 0
-    self:beginWindup(player.x, self:windup(duration))
+    if self.move == "gore" then
+        self:setState("STALK")
+        return
+    end
+    self:beginWindup(player.x, self:windup(duration * (self.def.windupScale[self.move] or 1)))
 end
 
 -- The toy always gets a plain charge.
@@ -64,6 +76,8 @@ function Charger:beginCharge(player)
     end
     self.hitPlayer = false
     self.chargeSpeed = (self.enraged and self.def.enraged or self:roundDef()).speed
+        * (self.fast and self.def.lungeBoost or 1)
+    self.fast = false
     self.chargeStartX = self.enemy.x
     self:setState("CHARGE")
 end
@@ -100,14 +114,88 @@ function STATES.PROWL(self, ctx)
     return { moveX = 0 }
 end
 
+-- Closes in before a swipe. Outrun it and it settles for a charge.
+function STATES.STALK(self, ctx)
+    local e, p, g = self.enemy, ctx.player, self.def.gore
+    self.dir = sign(p.x - e.x)
+    if math.abs(p.x - e.x) <= g.startRange then
+        self:beginWindup(p.x, self:windup(g.windup))
+    elseif self.timer >= g.stalkTime or not self:playerInReach(p) then
+        self.move = "charge"
+        self:beginWindup(p.x, self:windup(self:roundDef().windup))
+    else
+        e.movement.moveSpeed = g.stalkSpeed
+        return { moveX = self.dir }
+    end
+    return { moveX = 0 }
+end
+
+-- A swipe in front only: too tall to jump, but its back is safe.
+function Charger:gore(player)
+    local e, g = self.enemy, self.def.gore
+    local ahead = (player.x - e.x) * self.dir
+    if player.alive and ahead > -player.halfW and ahead < e.halfW + g.reach + player.halfW
+       and player.y > e.y + e.halfH - g.height then
+        Combat.applyDamage(player, g.damage, self.dir, -0.7, g.knockback)
+    end
+    self:setState("BRAKE")
+end
+
+function Charger:pounce(player)
+    local e, d = self.enemy, self.def.pounce
+    local x = player.x + (self.enraged and player.vx * d.lead or 0)
+    if not self.enraged then
+        local a = self:area()
+        x = math.max(a.x1 + 40, math.min(a.x2 - 40, x))
+    end
+    self.targetX = e.x + math.max(-d.range, math.min(d.range, x - e.x))
+    self.dir = sign(self.targetX - e.x)
+    self.airTime = 2 * d.vy / Boss.GRAVITY
+    self.hitPlayer = false
+    e.vy = -d.vy
+    e.onGround = false
+    e.movement.moveSpeed = math.abs(self.targetX - e.x) / self.airTime
+    self:setState("POUNCE")
+end
+
+function STATES.POUNCE(self, ctx)
+    local e = self.enemy
+    self:strike(ctx.player)
+    e.dropThroughTimer = 0.1
+    if e.onGround and self.timer > 0.1 then
+        self:setState("BRAKE")
+        return { moveX = 0 }
+    end
+    return { moveX = math.abs(self.targetX - e.x) < 3 and 0 or self.dir }
+end
+
+-- Waves on a steady beat.
+function STATES.STOMP(self)
+    if self.timer >= self.def.stompGap then
+        self:stomp()
+    end
+    return { moveX = 0 }
+end
+
+function Charger:stomp()
+    local e = self.enemy
+    self:spawnWaves(e.x, e.y + e.halfH, e.halfW)
+    self.beats = self.beats - 1
+    self:setState(self.beats > 0 and "STOMP" or "BRAKE")
+end
+
 function STATES.WINDUP(self, ctx)
     if not self.excited and self:noticeLure(ctx.lure) then
         -- A new target gets a full wind-up of its own, so it stays readable.
         self.move = "charge"
         self:beginWindup(self.targetX, self.windupTime, self.second)
     elseif self.timer >= self.windupTime and self.move == "stomp" then
-        self:spawnWaves(self.enemy.x, self.enemy.y + self.enemy.halfH, self.enemy.halfW)
-        self:setState("BRAKE")
+        self.beats = self.enraged and 1 or self:roundDef().beats
+        self:stomp()
+    elseif self.timer >= self.windupTime and self.move == "gore" then
+        self:gore(ctx.player)
+    elseif self.timer >= self.windupTime and self.move == "pounce" then
+        self:pounce(ctx.player)
     elseif self.timer >= self.windupTime then
         self:beginCharge(ctx.player)
     end
@@ -150,8 +238,8 @@ function STATES.BRAKE(self, ctx)
         if self.enraged then
             self:setState("ENRAGED")
         elseif self.move == "lunge" then
-            self.move = "charge"
-            self:beginWindup(ctx.player.x, Boss.MIN_WINDUP)
+            self.move, self.fast = "charge", true
+            self:beginWindup(ctx.player.x, Boss.MIN_WINDUP, true) -- committed: it cannot brake
         elseif (self.chain or 0) > 0 and self:playerInReach(ctx.player) then
             self.chain = self.chain - 1
             self:beginWindup(ctx.player.x, self:windup(r.secondWindup), true)
@@ -184,12 +272,27 @@ function STATES.ENRAGED(self, ctx)
 end
 
 function Charger:draw(tilemap)
-    if self.state ~= "WINDUP" and self.state ~= "CHARGE" then
+    local st, e = self.state, self.enemy
+    if st == "STOMP" then
+        self:drawWaveZone(e.x, e.y + e.halfH, self.timer / self.def.stompGap)
+        return
+    elseif st == "POUNCE" or (st == "WINDUP" and self.move == "pounce") then
+        -- The marker follows the player until it takes off.
+        local x = st == "POUNCE" and self.targetX or self.playerX
+        local floor = st == "POUNCE" and self.floorY or e.y + e.halfH
+        self.floorY = floor
+        self.drawZone(x - e.halfW, floor - e.size, e.size, e.size, st == "POUNCE" and 1 or self.timer / self.windupTime)
+        return
+    elseif st ~= "WINDUP" and st ~= "CHARGE" then
         return
     end
-    local e = self.enemy
     if self.move == "stomp" then
         self:drawWaveZone(e.x, e.y + e.halfH, self.timer / self.windupTime)
+        return
+    elseif self.move == "gore" then
+        local g = self.def.gore
+        local w = e.halfW + g.reach
+        self.drawZone(self.dir > 0 and e.x or e.x - w, e.y + e.halfH - g.height, w, g.height, self.timer / self.windupTime)
         return
     end
     local reach = math.max(0, (self.targetX - e.x) * self.dir) + self.def.overshoot

@@ -140,10 +140,12 @@ Each boss asks one question, taught in round 1 and complicated twice:
 
 | Boss | Specials | How to tell them apart |
 |---|---|---|
-| **Charger** | *Stomp*: shockwaves both ways, jump them. *Lunge*: a false start, then the real charge | Low band along the ground; a short lane |
+| **Charger** | *Stomp*: shockwaves on a beat, two or three times; jump in rhythm. *Lunge*: a false start, then a faster charge that cannot brake; hold the jump, then go early. *Horn swipe*: stalks you, then swipes too tall to jump; back away or slip behind it. *Pounce*: a high arc; stay low and leave the marker | Low band along the ground; a short lane; a tall box in front of it; a square on the ground that follows you until takeoff |
 | **Leaper** | *Skip*: low and quick. *High leap*: long hang time, lands with shockwaves. A spring catches any of them | Marker size; low band around the marker |
 | **Burrower** | *Ambush*: comes up under you and no lid stops it. *Quake*: a hole eruption with shockwaves; the lid still works. Zero to two feints | Rumble away from any hole; low band |
 | **Swooper** | *Drop*: straight down, and a hedgehog underneath still knocks it out. *Feathers*: a fan of three shots | A column; three lines |
+
+A boss's attacks should differ in the *movement* they ask for and in their *beat*, not only in how they look. The Charger is the model: one jump beats only its charge and lunge, at times that do not overlap, and a test (`every attack needs its own dodge and timing`) tries each dodge against each attack.
 
 **Escalation.** Pauses shrink from round to round, again as puff drops within a round, and again as the chase home goes on. They vary by 30% either way so attacks cannot be timed by rote. Wind-ups shorten too, but never below 0.6s. Round 3 chains one or two extra attacks.
 

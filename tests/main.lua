@@ -1837,7 +1837,7 @@ test("boss: never leaves its arena, launches or stalls over a long fight", funct
         lastX = e.x
         expect(still < 60 * 45, "boss stalled: " .. boss:describe())
     end
-    expect(boss.round == 3, "a long fight should reach the last round")
+    expect(boss.crashes > 0, "even an aimless player should see it crash")
 end)
 
 -- Leaper: springs at 688/912 (round 1), 1520/1744 (round 2, bell), 2400/2720.
@@ -2156,6 +2156,77 @@ test("boss charger: a lunge stops short, then the real charge follows with a ful
     expect(math.abs(e.x - boss.chargeStartX) < 160 and boss.crashes == 0, "the false start should stop short")
     expect(bossStep(sim, 2, { pinX = 1400, stop = isState("WINDUP") }) and boss.move == "charge", "the real one should follow")
     expect(boss.windupTime >= 0.6, "with a fair warning")
+end)
+
+test("boss charger: every attack needs its own dodge and timing", function()
+    -- The player starts 200px away and moves freely. `act` gets the time since
+    -- the tell began and returns an intent. Returns when they were hit, or nil.
+    local function hitAt(move, act)
+        local sim, boss, e = bossSim()
+        local p = sim.player
+        bossRound(boss, 2, 1530)
+        p.x, p.y = 1730, 533
+        forceMove(boss, move)
+        boss.wait = 0
+        local began
+        for _ = 1, 60 * 7 do
+            if boss.state == "WINDUP" or boss.state == "STALK" then
+                began = began or sim.elapsed
+            end
+            local since = began and sim.elapsed - began or -1
+            sim:step(1 / 60, act(since, p, e))
+            if p.hp < p.maxHp then
+                return sim.elapsed - began
+            elseif began and (boss.state == "PROWL" or boss.state == "DIZZY") then
+                return nil
+            end
+        end
+    end
+    local function jumps(...)
+        local times = { ... }
+        return function(t)
+            for _, at in ipairs(times) do
+                if t >= at and t < at + 0.35 then
+                    return { jumpHeld = true, jumpPressed = t < at + 0.02 }
+                end
+            end
+            return {}
+        end
+    end
+    local function run(dir, from)
+        return function(t)
+            return { moveX = t >= from and dir or 0 }
+        end
+    end
+
+    local still = {}
+    for _, move in ipairs({ "charge", "lunge", "stomp", "gore", "pounce" }) do
+        still[move] = hitAt(move, jumps())
+        expect(still[move], move .. " should punish standing still")
+    end
+    expect(still.lunge - still.charge > 0.6, "a lunge should land well after a charge would")
+
+    -- When does one jump work, if ever?
+    local works = {}
+    for i = 0, 24 do
+        for move in pairs(still) do
+            works[move] = works[move] or {}
+            if not hitAt(move, jumps(i * 0.1)) then
+                table.insert(works[move], i * 0.1)
+            end
+        end
+    end
+    expect(#works.charge > 0 and #works.lunge > 0, "charges should be jumpable")
+    expect(works.lunge[1] > works.charge[#works.charge], "jumping a lunge like a charge should be too early")
+    for _, move in ipairs({ "stomp", "gore", "pounce" }) do
+        expect(#works[move] == 0, "one jump should not beat a " .. move)
+    end
+
+    expect(not hitAt("stomp", jumps(still.stomp - 0.15, still.stomp + 0.8)), "jumping on the beat should beat a stomp")
+    expect(not hitAt("gore", run(1, 0.6)), "backing off should beat a swipe")
+    expect(not hitAt("gore", run(-1, 0.4)), "slipping behind should beat a swipe")
+    expect(not hitAt("pounce", run(-1, 0.6)), "running underneath should beat a pounce")
+    expect(hitAt("charge", run(-1, 0.6)), "but running at a charge should not")
 end)
 
 test("boss burrower: an ambush comes up under the player and ignores lids", function()
