@@ -132,7 +132,7 @@ Each boss asks one question, taught in round 1 and complicated twice:
 | Boss | Question | Round 1 | Round 2 | Round 3 | Lair net |
 |---|---|---|---|---|---|
 | **Charger** | Where do you stand? | Bait it into a stump | Brakes: bark mid-charge, or toy | Charges twice | Lever |
-| **Leaper** | What is under it when it lands? | Lead it onto a spring | Springs are off: shoot the bell once it is airborne | Lands short of springs and leaps twice: bark mid-leap to shove it, or toy | Shoot a bell |
+| **Leaper** | What is under it when it lands? | Lead it onto a spring | Springs are off: shoot the bell once it is airborne | Lands short of springs and leaps twice: a bark while it is airborne near one drops it on the spring, or toy | Shoot a bell |
 | **Burrower** | Where will it come up? | Pull the lever by the rumbling hole | Feints to another hole; bark at the bell | Strikes twice over three holes; shoot the bell | Bark at a bell |
 | **Swooper** | Who else is in the way? | Keep a hedgehog in its lane | Looks first: the hedgehog must arrive after it commits | Swoops twice and looks only once | Stand on the plate, or toy a hedgehog onto it |
 

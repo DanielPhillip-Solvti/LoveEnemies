@@ -38,7 +38,9 @@ return {
         laneHeight = 420,      -- ledges are no refuge
         leapVy = 640,          -- about 1.1s in the air, 178px high
         maxLeap = 620,
-        shove = 130,           -- how far a mid-leap bark moves its landing spot
+        startleReach = 160,    -- a mid-leap bark drops it on a spring this close to its landing spot
+        shove = 130,           -- otherwise the bark just moves the landing spot this far
+        hearing = 320,         -- extra bark range while it is in the air, so a tap is enough
         brakeTime = 0.55,
         dizzyTime = 2.2,
         lairRest = 6.0,

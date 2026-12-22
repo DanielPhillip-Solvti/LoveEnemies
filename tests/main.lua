@@ -1840,6 +1840,19 @@ test("boss: never leaves its arena, launches or stalls over a long fight", funct
 end)
 
 -- Leaper: springs at 688/912 (round 1), 1520/1744 (round 2, bell), 2400/2720.
+test("bark: a ring still hits something rushing towards you", function()
+    for speed = 100, 900, 50 do
+        local bark = Bark.new()
+        local actor = { id = 1, alive = true, team = "enemy", x = 170, y = 0, vx = 0, vy = 0 }
+        bark:emit(0, 0, 0)
+        for _ = 1, 30 do
+            actor.x = math.max(20, actor.x - speed / 60)
+            bark:update(1 / 60, { alive = true, x = 0, y = 0 }, false, { actor })
+        end
+        expect(actor.barkHitFlash, "missed at speed " .. speed)
+    end
+end)
+
 test("boss leaper: only a landing on an armed spring tires it", function()
     local sim, boss = bossSim("boss_leaper")
     bossRound(boss, 1, 1000)
@@ -1871,7 +1884,18 @@ test("boss leaper: in round 3 it lands short of springs, but a bark or the toy f
     bossRound(boss, 3, 2650)
     expect(bossStep(sim, 8, { pinX = 2300, stop = isState("DIZZY"), intent = function()
         return { barkHeld = boss.state == "WINDUP" or (boss.state == "LEAP" and boss.timer < 0.4) }
-    end }), "a bark mid-leap should shove it onto the spring")
+    end }), "a bark mid-leap should drop it on the spring")
+
+    -- A quick tap works from either side of the spring, at any point in the rise.
+    for _, x in ipairs({ 2270, 2300, 2500, 2530 }) do
+        for _, at in ipairs({ 0.1, 0.3, 0.5 }) do
+            sim, boss = bossSim("boss_leaper")
+            bossRound(boss, 3, 2700)
+            expect(bossStep(sim, 8, { pinX = x, stop = isState("DIZZY"), intent = function()
+                return { barkHeld = boss.state == "LEAP" and boss.timer >= at and boss.timer < at + 0.03 }
+            end }), string.format("a tap %.1fs into the leap from x=%d should work", at, x))
+        end
+    end
 
     sim, boss = bossSim("boss_leaper")
     bossRound(boss, 3, 2650)
