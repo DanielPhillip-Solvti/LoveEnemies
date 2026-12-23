@@ -11,6 +11,7 @@ local Combat = require("src.combat")
 local Objective = require("src.objective")
 local Bark = require("src.bark")
 local Lure = require("src.lure")
+local Chase = require("src.chase")
 local Setup = require("src.setup")
 
 local Sim = {}
@@ -89,6 +90,8 @@ function Sim.new(data, opts)
     })
     self.objective:bind(self.player, self.enemies, self.tilemap, self.platforms, self.navgraph)
 
+    self.chase = Chase.new(setup.chaseConfig, self.player, self.objective, self.hazards, self.tilemap, self.enemies)
+
     if self.navPrebakeBudget > 0 then
         self.navCache:prebake(self.hazards, NavCache.START_BUDGET)
     end
@@ -125,7 +128,7 @@ function Sim:step(dt, intent)
     end
 
     self.platforms:update(dt)
-    if not self.navgraphDirty then
+    if not self.navgraphDirty and (not self.chase or #self.enemies > 0) then
         self.navgraph:updatePlatforms(dt)
     end
 
@@ -176,6 +179,9 @@ function Sim:step(dt, intent)
     end
 
     self.combat:update(dt, self.tilemap, self.actors)
+    if self.chase then
+        self.chase:update(dt)
+    end
     self.objective:update(dt, self.actors, self.tilemap, self.platforms, self.hazards)
     if self.navPrebakeBudget > 0 then
         self.navCache:prebake(self.hazards, self.navPrebakeBudget)

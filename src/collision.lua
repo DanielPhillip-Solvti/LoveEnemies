@@ -279,6 +279,11 @@ function Collision.resolveTilemap(actor, tilemap, dt, platforms)
         end
     end
 
+    -- Crumbling platforms start to fall once an actor (not a loose bone) stands on them.
+    if actor.standingPlatform and actor.movement then
+        actor.standingPlatform.ridden = true
+    end
+
     if not actor.onWallLeft then
         actor.onWallLeft = Collision.overlapsSolid(tilemap, actor.x - 1.5, actor.y, hw, hh - 2.0)
     end

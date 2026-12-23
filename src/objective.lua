@@ -61,6 +61,9 @@ function Objective.new(opts)
         if actor.gripsBone and not actor.captured then
             return
         end
+        if (self.gripTimer or 0) > 0 and actor == self.player then
+            return
+        end
         if self.state == "carried" and self.holder == actor then
             self:dropFrom(actor)
         end
@@ -228,6 +231,7 @@ function Objective:attachHolder(actor)
         actor.ai:setCarrier(true)
     end
     self.state = "carried"
+    self.gripTimer = (self.chase and actor == self.player) and self.chase.GRIP_TIME or 0
     self.bone = nil
     self.pickupTimer = 0
     self.enemyPickupTimer = 0
@@ -260,6 +264,7 @@ function Objective:setLoose(x, y, vx, vy)
     self.recoverTimer = 0
     self.waterTimer = 0
     self.foresightPath = nil
+    self.flight = nil
 end
 
 function Objective:dropFrom(actor, nx, ny)
@@ -274,10 +279,28 @@ function Objective:dropFrom(actor, nx, ny)
     end
     local dropX, dropY = actor.x, actor.y
     self:detachHolder(actor)
+    if self.chase then
+        self:fumble(dropX, dropY)
+        return
+    end
     self:setLoose(dropX, dropY, clamp(baseVx, -300, 300), clamp(baseVy, -420, 120))
 end
 
+-- Chase levels: the bone sails to safe ground ahead instead of dropping here.
+-- The arc ignores terrain and ends exactly on the landing spot.
+function Objective:fumble(x, y)
+    local spot = self.chase:landingSpot(x)
+    local t = self.chase.FUMBLE_TIME
+    self:setLoose(x, y, (spot.x - x) / t, (spot.y - y) / t - 0.5 * Objective.GRAVITY * t)
+    self.flight = { left = t, x = spot.x, y = spot.y }
+    self.pickupTimer = t
+end
+
 function Objective:respawnLoose()
+    if self.chase and self.bone then
+        self:fumble(self.bone.x, self.bone.y)
+        return
+    end
     local pos = self.spawnPos
     if not pos then
         local dh = self.doghouse
@@ -312,6 +335,7 @@ function Objective:update(dt, actors, tilemap, platforms, hazards)
     actors = actors or self.enemies
 
     self.pickupTimer = math.max(0, self.pickupTimer - dt)
+    self.gripTimer = math.max(0, (self.gripTimer or 0) - dt)
     self.enemyPickupTimer = math.max(0, self.enemyPickupTimer - dt)
 
     if self.state == "carried" then
@@ -357,6 +381,18 @@ function Objective:update(dt, actors, tilemap, platforms, hazards)
 
     local b = self.bone
     local tm = self.tilemap
+    if self.flight then
+        local f = self.flight
+        f.left = f.left - dt
+        b.vy = b.vy + Objective.GRAVITY * dt
+        b.x = b.x + b.vx * dt
+        b.y = b.y + b.vy * dt
+        if f.left > 0 then
+            return
+        end
+        b.x, b.y, b.vx, b.vy = f.x, f.y, 0, 0
+        self.flight = nil
+    end
     local inWater = hazards and hazards.isPointInWater and hazards:isPointInWater(b.x, b.y) or false
 
     b.vy = b.vy + Objective.GRAVITY * dt
@@ -478,7 +514,7 @@ function Objective:update(dt, actors, tilemap, platforms, hazards)
     end
 
     local unreachable = false
-    if self.navgraph and tm and b.onGround then
+    if self.navgraph and tm and b.onGround and not self.chase then
         local node = self.navgraph:findNearestNode(b.x, b.y, "walk_jump", true)
         if not node then
             unreachable = true

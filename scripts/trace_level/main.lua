@@ -71,7 +71,8 @@ local function stateLine(sim, bot)
         sim.elapsed, p.x, p.y, p.hp, p.onGround and "y" or "n", tostring(obj.state),
         tostring(bot.lastMissionKind), focus and string.format("%.0f,%.0f", focus.x, focus.y) or "-",
         bot.device and (bot.device.kind .. ":" .. tostring(bot.device.channel)) or "-",
-        table.concat(ch, " "), table.concat(gates, " "), lureStr, table.concat(es, " "))
+        table.concat(ch, " "), table.concat(gates, " "), lureStr,
+        (sim.chase and sim.chase:describe() .. " | " or "") .. table.concat(es, " "))
 end
 
 function love.load(arg)
