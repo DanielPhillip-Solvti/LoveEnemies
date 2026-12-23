@@ -489,7 +489,7 @@ test("built-in example levels are valid and simulation-safe", function()
         expect(type(raw.playerSpawn) == "table", entry.id .. ": missing player spawn")
         expect(type(raw.objective) == "table" and raw.objective.enabled == true,
             entry.id .. ": objective should be enabled")
-        expect(raw.objective.carrierIndex >= 1 and raw.objective.carrierIndex <= #raw.enemySpawns,
+        expect(raw.objective.startWithPlayer or (raw.objective.carrierIndex >= 1 and raw.objective.carrierIndex <= #raw.enemySpawns),
             entry.id .. ": carrier index must reference an enemy")
 
         local setup = Setup.new()
@@ -555,7 +555,7 @@ test("built-in example levels are valid and simulation-safe", function()
             w.combat:update(1 / 60, w.tilemap, w.actors)
             w.objective:update(1 / 60, w.actors, w.tilemap, w.platforms, w.hazards)
         end
-        expect(w.enemies[1] ~= nil, entry.id .. ": world should spawn enemies")
+        expect(raw.chase or w.enemies[1] ~= nil, entry.id .. ": world should spawn enemies")
     end
 end)
 
@@ -2436,6 +2436,256 @@ test("boss: spawn settings survive a save and load", function()
     expect(setup.enemySpawns[1].boss == nil, "ordinary enemies should not become bosses")
 end)
 
+---------------------------------------------------------------------------
+-- Chase levels
+
+local function chaseSim()
+    love.math.setRandomSeed(1)
+    return Sim.new(Levels.builtinData("escape_hellhound"))
+end
+
+-- Autoplay with interference: opts.fumbleX burns the player there once,
+-- opts.pauseX makes it freeze for opts.pause seconds.
+local function chaseRun(opts)
+    local sim = chaseSim()
+    local bot = Playtest.newBot(sim)
+    local paused, burnt = 0, false
+    while sim.elapsed < 60 and sim.player.alive and not sim.objective:isWon() do
+        local intent = bot:update(1 / 60)
+        if opts.pauseX and sim.player.x >= opts.pauseX and paused < opts.pause then
+            paused = paused + 1 / 60
+            intent = {}
+        end
+        if opts.fumbleX and not burnt and sim.player.x >= opts.fumbleX then
+            burnt = true
+            Combat.applyDamage(sim.player, 15, 0, -1, 0)
+            expect(sim.objective.state == "loose", "a burn should fumble the bone")
+        end
+        sim:step(1 / 60, intent)
+    end
+    return sim
+end
+
+-- A small flat room for trying one hazard or platform at a time.
+local function flatRoom(hazards, platforms, chase)
+    local rows = { string.rep("#", 40) }
+    for i = 2, 14 do rows[i] = "#" .. string.rep(".", 38) .. "#" end
+    rows[15], rows[16] = string.rep("#", 40), string.rep("#", 40)
+    return Sim.new({
+        playerSpawn = { archetype = "walk_jump_ranged", tx = 10, ty = 14 },
+        enemySpawns = {}, tileLayout = rows, platforms = platforms or {}, hazards = hazards or {}, decor = {},
+        objective = { enabled = true, startWithPlayer = true, doghouse = { tx = 38, ty = 14 } },
+        chase = chase,
+    })
+end
+
+test("chase: the demon catches an idle player and only then ends the run", function()
+    local sim = chaseSim()
+    for _ = 1, 60 do sim:step(1 / 60, {}) end
+    expect(sim.player.alive and sim.chase.speed == 0, "the demon should wait at the start")
+    for _ = 1, 60 * 8 do sim:step(1 / 60, {}) end
+    expect(not sim.player.alive and sim.chase.caught == "player", "an idle player should be caught")
+    expect(not sim.objective:isWon(), "being caught is not a win")
+end)
+
+test("chase: a loose bone the demon reaches ends the run", function()
+    local sim = chaseSim()
+    sim.objective:dropFrom(sim.player)
+    for _ = 1, 60 do sim:step(1 / 60, {}) end
+    sim.player.x = 1500
+    sim.objective.pickupTimer = 60
+    for _ = 1, 60 * 8 do
+        if sim.chase.caught then break end
+        sim:step(1 / 60, {})
+    end
+    expect(sim.chase.caught == "bone" and not sim.player.alive, "losing the bone should lose the run")
+end)
+
+test("chase: a bone fumbled anywhere lands ahead on safe ground", function()
+    local sim = chaseSim()
+    local ts = Tilemap.TILE_SIZE
+    for tx = 8, 225 do
+        local x = (tx - 0.5) * ts
+        local spot = sim.chase:landingSpot(x)
+        expect(spot.x >= x + 3 * ts and spot.x < x + 26 * ts, "should land ahead, not far away: from column " .. tx)
+        expect(not sim.hazards:isHotOrMoving(spot.x, spot.y, 7, 6), "should land clear of hazards: from column " .. tx)
+        expect(Collision.overlapsSolid(sim.tilemap, spot.x, spot.y + 2, 7, 7)
+            and not Collision.overlapsSolid(sim.tilemap, spot.x, spot.y - 1, 7, 7), "should rest on the ground: from column " .. tx)
+    end
+    sim.objective:dropFrom(sim.player)
+    local f = sim.objective.flight
+    local tx, ty = f.x, f.y
+    for _ = 1, 60 do sim:step(1 / 60, {}) end
+    local b = sim.objective.bone
+    expect(b and math.abs(b.x - tx) < 1 and math.abs(b.y - ty) < 2, "the bone should settle on its landing spot")
+end)
+
+test("chase: a crumbling platform falls once stood on, and reset restores it", function()
+    local sim = flatRoom({}, { { kind = "crumble", x = 304, y = 300, w = 64, h = 12 } })
+    local p, plat = sim.player, sim.platforms.list[1]
+    for _ = 1, 60 do sim:step(1 / 60, {}) end
+    expect(plat.y == 300, "it should hold until someone stands on it")
+    p.x, p.y, p.vy = 304, 280, 0
+    for _ = 1, 15 do sim:step(1 / 60, {}) end
+    expect(p.standingPlatform == plat and plat.y == 300, "it should shake before it falls")
+    for _ = 1, 60 do sim:step(1 / 60, {}) end
+    expect(plat.y > 500, "it should have fallen")
+    sim.platforms:reset()
+    expect(plat.y == 300 and not plat.ridden, "reset should restore it")
+end)
+
+test("chase: a rising shifter lifts its rider and a falling one never crushes", function()
+    -- Rises out of the floor under the player.
+    local sim = flatRoom({ { kind = "shifter", x = 304, y = 480, w = 96, h = 64, dx = 0, dy = -64, time = 0.5, triggerX = 0 } })
+    for _ = 1, 90 do
+        sim:step(1 / 60, {})
+        expect(math.abs(sim.player.x - 304) < 1, "the rider should not be shoved off")
+    end
+    expect(math.abs(sim.player.y + sim.player.halfH - 384) < 3, "the rider should end on top")
+    -- Comes down on the player's head and waits there.
+    sim = flatRoom({ { kind = "shifter", x = 304, y = 300, w = 96, h = 64, dx = 0, dy = 116, time = 0.5, triggerX = 0 } })
+    local h = sim.hazards.list[1]
+    for _ = 1, 120 do sim:step(1 / 60, {}) end
+    expect(sim.player.alive and h.progress < 1, "it should stop above the player")
+    expect(h.y + h.h * 0.5 <= sim.player.y - sim.player.halfH + 0.01, "it should not overlap the player")
+    for _ = 1, 60 do sim:step(1 / 60, { moveX = 1 }) end
+    expect(h.progress == 1, "it should finish once the player leaves")
+end)
+
+test("chase: lava burns and throws the player out", function()
+    local sim = flatRoom({ { kind = "lava", x = 304, y = 440, w = 128, h = 16 } })
+    local p, hp = sim.player, sim.player.hp
+    sim:step(1 / 60, {})
+    expect(p.hp == hp - 15 and p.vy < -400 and p.airJumpsLeft == 1, "lava should burn, launch and restore the air jump")
+end)
+
+test("chase: the slow ferry carries a rider safely over the lava", function()
+    local sim = chaseSim()
+    sim.chase.delay = 1000
+    local ferry
+    for _, p in ipairs(sim.platforms.list) do
+        if p.kind == "glide" then ferry = p end
+    end
+    sim:step(1 / 60, {})
+    sim.player.x, sim.player.y, sim.player.vy = ferry.x, ferry.y - 20, 0
+    local hp = sim.player.hp
+    for _ = 1, 60 * 6 do sim:step(1 / 60, {}) end
+    expect(sim.player.standingPlatform == ferry and sim.player.hp == hp, "a full crossing should not burn")
+end)
+
+test("chase: the demon eats the map behind it, but a new run starts whole", function()
+    local sim = chaseSim()
+    for _ = 1, 60 * 6 do sim:step(1 / 60, { moveX = 1 }) end
+    expect(sim.tilemap:getTileId(3, 17) == 0, "ground behind the demon should be gone")
+    expect(sim.setup.tileLayout[17]:sub(3, 3) == "#", "the level itself must not change")
+    expect(chaseSim().tilemap:getTileId(3, 17) == 1, "a restart should bring the ground back")
+end)
+
+test("chase: settings and new level pieces round-trip", function()
+    local a, b = Setup.new(), Setup.new()
+    a:fromData(Levels.builtinData("escape_hellhound"))
+    b:fromData(a:toData())
+    expect(b.chaseConfig.gap == 340 and #b.chaseConfig.sections == 5 and b.chaseConfig.sections[5].tx == 194, "chase settings")
+    expect(#b.hazardConfigs == #a.hazardConfigs and #b.platformConfigs == #a.platformConfigs, "piece counts")
+    for _, pair in ipairs({ { a.hazardConfigs, b.hazardConfigs }, { a.platformConfigs, b.platformConfigs },
+        { a.hazardConfigs, Hazards.new(a.hazardConfigs):toConfigs() },
+        { a.platformConfigs, Platforms.new(a.platformConfigs):toConfigs() } }) do
+        for i, cfg in ipairs(pair[1]) do
+            for k, v in pairs(cfg) do
+                expect(pair[2][i][k] == v, ("%s #%d lost %s"):format(cfg.kind, i, k))
+            end
+        end
+    end
+    a:fromData(Levels.builtinData("escape_lockdown"))
+    expect(a.chaseConfig == nil and Sim.new(Levels.builtinData("escape_lockdown")).chase == nil, "other levels have no demon")
+end)
+
+-- A quiet Stampede with one creature of our choosing standing at x.
+local function stampedeWith(index, x, y)
+    love.math.setRandomSeed(1)
+    local sim = Sim.new(Levels.builtinData("escape_stampede"))
+    for i, e in ipairs(sim.enemies) do
+        if i ~= index then e.alive = false end
+    end
+    local e = sim.enemies[index]
+    e.x, e.y = x, y or 500
+    return sim, e
+end
+
+test("chase: the demon destroys any creature it touches, sturdy or netted", function()
+    love.math.setRandomSeed(1)
+    local sim = Sim.new(Levels.builtinData("escape_stampede"))
+    local guards = 0
+    sim.player.x = 3000
+    for i, e in ipairs(sim.enemies) do
+        if e.guard then guards = guards + 1 end
+        e.x = 1000 + i * 4
+        e.captured = i % 2 == 0
+    end
+    expect(guards >= 3, "the level should have sturdy guards")
+    sim.chase.x, sim.chase.delay = 1100, 0
+    sim.chase:update(1 / 60)
+    for _, e in ipairs(sim.enemies) do
+        expect(not e.alive, "nothing should survive")
+    end
+    expect(sim.chase.devoured == #sim.enemies and sim.player.alive, "all eaten, player untouched")
+end)
+
+test("chase: a thief the demon eats spits the bone out ahead of the player", function()
+    local sim, thief = stampedeWith(1, 700)
+    sim.player.x = 900
+    sim.objective:attachHolder(thief)
+    sim.chase.x, sim.chase.delay = 695, 0
+    sim:step(1 / 60, {})
+    expect(not thief.alive and not sim.chase.caught, "eating the thief must not end the run")
+    expect(sim.objective.state == "loose" and sim.objective.flight.x > sim.player.x + 60, "the bone should land ahead of the player")
+    for _ = 1, 50 do sim:step(1 / 60, {}) end
+    expect(sim.player.alive and sim.objective.bone, "a bone in the air is out of the demon's reach")
+end)
+
+test("chase: creatures steal a loose bone, and hitting the thief shakes it out", function()
+    local sim, thief = stampedeWith(1, 400)
+    sim.chase.delay = 1000
+    sim.objective:dropFrom(sim.player)
+    thief.x = sim.objective.flight.x + 30
+    for _ = 1, 60 * 4 do
+        if sim.objective.holder == thief then break end
+        sim:step(1 / 60, {})
+    end
+    expect(sim.objective.holder == thief, "a creature by the bone should take it")
+    Combat.applyDamage(thief, 5, 1, 0, 0)
+    expect(sim.objective.state == "loose" and sim.objective.flight, "a hit should fumble it ahead")
+end)
+
+test("chase: a bone just picked up cannot be knocked straight out again", function()
+    local sim = chaseSim()
+    Combat.applyDamage(sim.player, 5, 0, -1, 0)
+    expect(sim.objective.state == "loose", "the starting bone has no grip period")
+    sim.objective:attachHolder(sim.player)
+    Combat.applyDamage(sim.player, 5, 0, -1, 0)
+    expect(sim.objective.holder == sim.player, "a fresh grip should hold")
+    for _ = 1, 66 do sim:step(1 / 60, {}) end
+    Combat.applyDamage(sim.player, 5, 0, -1, 0)
+    expect(sim.objective.state == "loose", "the grip should wear off")
+end)
+
+test("chase: Stampede is winnable whatever the creatures do", function()
+    for _, seed in ipairs({ 777, 50021, 210011 }) do
+        local r = Playtest.run(Levels.builtinData("escape_stampede"), { maxTime = 60, seed = seed })
+        expect(r.won, "seed " .. seed .. ": " .. table.concat(r.events, "; "))
+        expect(r.sim.chase.devoured >= 3, "the demon should eat its share")
+    end
+end)
+
+test("chase: one fumble in any act is recoverable, freezing is not", function()
+    for _, tx in ipairs({ 40, 80, 120, 160, 200 }) do
+        expect(chaseRun({ fumbleX = tx * 32 }).objective:isWon(), "should recover from a fumble at column " .. tx)
+    end
+    for _, tx in ipairs({ 45, 140 }) do
+        expect(chaseRun({ pauseX = tx * 32, pause = 3 }).chase.caught, "a 3s freeze should be fatal at column " .. tx)
+    end
+end)
+
 test("built-in levels are winnable by an automated playthrough", function()
     local entries = Levels.builtinEntries()
     expect(#entries >= 6, "expected all built-in levels")
@@ -2557,11 +2807,21 @@ test("built-in levels are winnable by an automated playthrough", function()
     expect(#failures == 0, "playthrough failures: " .. table.concat(failures, " | "))
 end)
 
-function love.load()
+-- `love tests` runs everything; `love tests <text>` only tests whose name
+-- contains the text, `love tests --skip <text>` all the others.
+function love.load(arg)
+    local skip = arg[1] == "--skip"
+    local text = skip and arg[2] or arg[1]
     local passed, failed = 0, 0
     for _, t in ipairs(tests) do
-        local ok, err = xpcall(t.fn, debug.traceback)
-        if ok then
+        local selected = not text or (t.name:find(text, 1, true) ~= nil) ~= skip
+        local ok, err = true, nil
+        if selected then
+            ok, err = xpcall(t.fn, debug.traceback)
+        end
+        if not selected then
+            -- filtered out
+        elseif ok then
             passed = passed + 1
             print("PASS " .. t.name)
         else

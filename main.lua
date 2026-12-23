@@ -14,6 +14,7 @@ local Levels = require("src.levels")
 local Objective = require("src.objective")
 local Bark = require("src.bark")
 local Lure = require("src.lure")
+local Chase = require("src.chase")
 local UI = require("src.ui")
 local Autoplayer = require("src.autoplayer")
 
@@ -27,6 +28,7 @@ local decor
 local objective
 local bark
 local lure
+local chase -- chase demon, only in levels that define one
 local player
 local actors
 local enemies
@@ -69,6 +71,7 @@ local CAMERA_LOOKAHEAD_X = 0.18
 local CAMERA_LOOKAHEAD_Y = 0.10
 local CAMERA_LOOKAHEAD_MAX_X = 90
 local CAMERA_LOOKAHEAD_MAX_Y = 70
+local CHASE_LOOKAHEAD_X = 160
 
 local function cameraTarget()
     if not player or not tilemap then
@@ -78,6 +81,9 @@ local function cameraTarget()
     vh = vh - 16 -- bottom HUD strip
     local lookX = math.max(-CAMERA_LOOKAHEAD_MAX_X, math.min(CAMERA_LOOKAHEAD_MAX_X, (player.vx or 0) * CAMERA_LOOKAHEAD_X))
     local lookY = math.max(-CAMERA_LOOKAHEAD_MAX_Y, math.min(CAMERA_LOOKAHEAD_MAX_Y, (player.vy or 0) * CAMERA_LOOKAHEAD_Y))
+    if chase then
+        lookX = CHASE_LOOKAHEAD_X -- always look where the player has to run
+    end
     local tx = player.x + lookX - vw * 0.5
     local ty = player.y + lookY - vh * 0.5
     local maxX = math.max(0, tilemap.width - vw)
@@ -186,6 +192,7 @@ local function createAutoBot()
         lure = lure,
         platforms = platforms,
         navgraph = navgraph,
+        chase = chase,
         setup = setup,
         elapsed = 0,
     }
@@ -208,12 +215,14 @@ local function syncAutoBotSim()
     autoBotSim.lure = lure
     autoBotSim.platforms = platforms
     autoBotSim.navgraph = navgraph
+    autoBotSim.chase = chase
     autoBotSim.setup = setup
     autoBotSim.elapsed = autoElapsed
 end
 
 local function startLevelFromSetup()
-    if setup:consumeLevelDirty() then
+    -- A chase demon eats the tilemap as it goes: always start from a fresh one.
+    if setup:consumeLevelDirty() or chase then
         refreshGeometryFromSetup()
     end
 
@@ -253,6 +262,7 @@ local function startLevelFromSetup()
         doghouse = objCfg and objCfg.doghouse,
     })
     objective:bind(player, enemies, tilemap, platforms, navgraph)
+    chase = Chase.new(setup.chaseConfig, player, objective, hazards, tilemap, enemies)
 
     jumpQueued = false
     attackQueued = false
@@ -272,6 +282,10 @@ end
 local function enterSetupMode()
     stopAutoPlay()
     combat:clear()
+    if chase then
+        chase = nil
+        refreshGeometryFromSetup() -- the demon ate part of the map
+    end
     platforms:reset()
     if tilemap then
         tilemap.dynamicSolids = {}
@@ -324,6 +338,7 @@ local function enterMenuMode()
     bark = nil
     lure = nil
     player = nil
+    chase = nil
     camX, camY = 0, 0
     jumpQueued = false
     attackQueued = false
@@ -664,7 +679,7 @@ local function updateGame(dt)
         refreshGeometryFromSetup()
     end
     platforms:update(dt)
-    if not navgraphDirty then
+    if not navgraphDirty and (not chase or #enemies > 0) then
         navgraph:updatePlatforms(dt)
     end
     if mode == "setup" and showFullDebug then
@@ -773,6 +788,11 @@ local function updateGame(dt)
 
     -- 4. Update projectiles & melee hitboxes
     combat:update(dt, tilemap, actors)
+
+    -- 4b. Chase demon
+    if chase then
+        chase:update(dt)
+    end
 
     -- 5. Bone objective: pickups, delivery, recoverable failure
     if objective then
@@ -930,6 +950,11 @@ local function drawHUD()
         elseif status == "YOU" then
             hint = "carry it to the doghouse"
         end
+        if chase and status == "CARRIER" then
+            hint = "stolen! shoot the thief, or let the demon have it"
+        elseif chase and status == "LOOSE" then
+            hint = chase.caught and "" or "GRAB IT before the demon does!"
+        end
         for _, e in ipairs(enemies) do
             local boss = e.boss
             if boss then
@@ -972,6 +997,17 @@ local function drawHUD()
             love.graphics.line(mxm, by + 2, mxm, by + bh - 2)
         end
         UI.text(bx + 8, by + 1, ("BARK  [Q / RMB hold]  T%d"):format(tier), UI.COLORS.text)
+    end
+
+    if chase then
+        local gap = math.max(0, chase:gap())
+        local color = gap < 200 and UI.COLORS.danger or (gap < 380 and UI.COLORS.warn or UI.COLORS.good)
+        local bx, by, bw, bh = 440, 40, 400, 14
+        love.graphics.setColor(0.05, 0.06, 0.09, 0.82)
+        love.graphics.rectangle("fill", bx, by, bw, bh, 4, 4)
+        UI.setColor(color)
+        love.graphics.rectangle("fill", bx + 2, by + 2, (bw - 4) * math.min(1, gap / 600), bh - 4, 3, 3)
+        UI.text(bx + bw + 8, by - 1, ("DEMON %dm"):format(math.floor(gap / 32)), color)
     end
 
     if lure and lure:isEnabled() then
@@ -1030,7 +1066,8 @@ local function drawHUD()
         UI.panel(rect, accent)
         UI.setColor(accent)
         love.graphics.setFont(UI.font(14))
-        local title = defeated and "PLAYER DEFEATED"
+        local title = defeated and (chase and chase.caught == "bone" and "THE DEMON GOT THE BONE"
+                or chase and chase.caught and "CAUGHT BY THE DEMON" or "PLAYER DEFEATED")
             or (objectiveWon and "BONE RECOVERED" or "ALL ENEMIES CLEARED")
         love.graphics.printf(title, rect.x, rect.y + 12, rect.w, "center")
         love.graphics.setFont(font)
@@ -1234,6 +1271,9 @@ function love.draw()
 
     -- 5. Projectiles & Melee Swings
     combat:draw()
+    if chase then
+        chase:draw()
+    end
 
     love.graphics.pop()
 

@@ -151,6 +151,20 @@ A boss's attacks should differ in the *movement* they ask for and in their *beat
 
 The chase home changes too: the Charger runs you down, the Leaper lands ahead of you (springs still throw it), the Burrower comes up where you will be if you keep running, and the Swooper can be led into a stump.
 
+## 6c. Chase Levels
+
+Decision: chase levels are in scope as a proof of concept: **Hellhound Run** (terrain only) and **Stampede** (terrain and creatures). They are escape levels with the same goal (carry the bone to the kennel), not a separate runner mode, and add no new verbs.
+
+**The chase demon** cannot be fought, scared or trapped; the only answer is to move. It runs a little slower than a clean run and speeds up when left behind, so it is always close. It destroys the ground behind it.
+
+- **Mistakes cost distance.** Lava, fireballs and spikes make the dog fumble the bone forward onto safe ground. Grab it again before the demon does. One fumble is recoverable; several are not.
+- **Being caught ends the run**, and `R` starts it again from the beginning (about half a minute).
+- **Everything that moves is learnable.** Fireballs keep a fixed beat, and shifting ground, slamming doors and crumbling platforms shake before they go. Nothing is random.
+- **Fast and slow lines.** Springs, swing perches and crumbling platforms keep full speed; the ferry, climbing a shut door and wall-jumping are slower ways through for whoever missed the first.
+- **The demon is a weapon too.** It destroys every creature it touches, including guards too sturdy to shoot. Outrun them, hop them or bark them back into it.
+- **Creatures want the bone.** A fumbled bone near one gets stolen. Shoot the thief or let the demon eat it; either way the bone flies out ahead.
+- **Teach, then combine:** jumps, crumbling platforms, fire, moving ground, then all of them.
+
 ## 7. Level Design Rules
 
 - **The level must require enemy positioning to reach or escape with the bone.** Decorative guards or optional traps are not enough.
@@ -169,7 +183,7 @@ The following are intentionally not part of the current design and should not be
 
 - Power-ups, Mario-style boxes, temporary super-speed or ranged unlocks, and reward-token pipelines.
 - Mayhem/Notoriety meters, chain-reaction prop physics, and physics-sandbox scoring.
-- Separate game modes or genres (delivery scoring, party fighter, detective adventure, tower defense, roguelite, runner, turn-based tactics, cozy mission game).
+- Separate game modes or genres (delivery scoring, party fighter, detective adventure, tower defense, roguelite, runner (the chase levels in 6c are escape levels, not a mode), turn-based tactics, cozy mission game).
 - District campaign structure and a fictional creature roster. (Boss levels are now in scope, see 6b; parked ideas are in `roadmap.md`.)
 - Capture-only or no-attack trial rules, alternate win conditions, and a second objective type.
 - Expanding the verb set beyond bark, lure, net, interact, and ordinary attacks until the four strategic levels prove the current loop.

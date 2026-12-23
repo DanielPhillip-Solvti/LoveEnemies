@@ -1,4 +1,5 @@
 local Combat = require("src.combat")
+local Collision = require("src.collision")
 
 local Hazards = {}
 Hazards.__index = Hazards
@@ -38,6 +39,9 @@ Hazards.BOUNCE_TURN_SPEED = 220
 Hazards.INTERACT_RANGE = 56
 Hazards.ECHO_COOLDOWN = 0.75
 Hazards.ATTACK_SWITCH_COOLDOWN = 0.45
+Hazards.HEAT_COOLDOWN = 0.7       -- seconds between burns on one actor
+Hazards.SHIFTER_WARN = 0.4        -- a shifter shakes this long before it moves
+Hazards.FIREBALL_WARN = 0.4       -- embers show this long before a fireball leaps
 
 local CHANNEL_LOOKUP = {}
 for _, ch in ipairs(Hazards.CHANNELS) do
@@ -226,6 +230,42 @@ function Hazards.normalizeConfig(cfg, worldW, worldH)
             channel = normalizeChannel(cfg.channel, "A"),
             pulse = clamp(numberOr(cfg.pulse, 0), 0, 30),
         }
+    elseif cfg.kind == "lava" then
+        return {
+            kind = "lava",
+            x = clamp(numberOr(cfg.x, worldW * 0.5), 0, worldW),
+            y = clamp(numberOr(cfg.y, worldH * 0.5), 0, worldH),
+            w = clamp(numberOr(cfg.w, 128), 16, 2048),
+            h = clamp(numberOr(cfg.h, 32), 8, 512),
+            damage = clamp(numberOr(cfg.damage, 15), 0, 200),
+            launch = clamp(numberOr(cfg.launch, 560), 0, 1200),
+        }
+    elseif cfg.kind == "fireball" then
+        local flight = clamp(numberOr(cfg.flight, 1.2), 0.3, 6)
+        return {
+            kind = "fireball", -- leaps `rise` px up from (x, y) and back once per period
+            x = clamp(numberOr(cfg.x, worldW * 0.5), 0, worldW),
+            y = clamp(numberOr(cfg.y, worldH * 0.5), 0, worldH),
+            w = clamp(numberOr(cfg.w, 24), 8, 128),
+            h = clamp(numberOr(cfg.h, 24), 8, 128),
+            rise = clamp(numberOr(cfg.rise, 180), 16, 800),
+            flight = flight,
+            period = math.max(flight, clamp(numberOr(cfg.period, 2.4), 0.3, 20)),
+            phase = clamp(numberOr(cfg.phase, 0), 0, 1),
+            damage = clamp(numberOr(cfg.damage, 15), 0, 200),
+        }
+    elseif cfg.kind == "shifter" then
+        return {
+            kind = "shifter", -- solid block that moves by (dx, dy) once the player passes triggerX
+            x = clamp(numberOr(cfg.x, worldW * 0.5), 0, worldW),
+            y = clamp(numberOr(cfg.y, worldH * 0.5), 0, worldH),
+            w = clamp(numberOr(cfg.w, 64), 8, 1024),
+            h = clamp(numberOr(cfg.h, 64), 8, 1024),
+            dx = clamp(numberOr(cfg.dx, 0), -2048, 2048),
+            dy = clamp(numberOr(cfg.dy, 0), -2048, 2048),
+            time = clamp(numberOr(cfg.time, 0.6), 0.05, 20),
+            triggerX = clamp(numberOr(cfg.triggerX, 0), 0, worldW),
+        }
     elseif cfg.kind == "water" then
         local out = {
             kind = "water",
@@ -340,6 +380,9 @@ function Hazards:setConfigs(configs)
                 norm.inside = {}
             elseif norm.kind == "net" then
                 norm.held = {}
+            end
+            if norm.kind == "shifter" then
+                norm.homeX, norm.homeY = norm.x, norm.y
             end
             norm.id = #self.list + 1
             self.list[#self.list + 1] = norm
@@ -461,9 +504,156 @@ function Hazards:syncSolids(tilemap)
         if h.kind == "gate" and not h.open then
             local x0, y0, x1, y1 = self:rectOf(h)
             solids[#solids + 1] = { x1 = x0, y1 = y0, x2 = x1, y2 = y1, gate = h }
+        elseif h.kind == "shifter" then
+            local x0, y0, x1, y1 = self:rectOf(h)
+            solids[#solids + 1] = { x1 = x0, y1 = y0, x2 = x1, y2 = y1 }
         end
     end
     tilemap.dynamicSolids = solids
+    self.tilemap = tilemap
+end
+
+---------------------------------------------------------------------------
+-- Lava, fireballs and shifters (chase levels)
+
+-- Centre of a fireball at time t, or nil while it is down. A pure function of
+-- time, so its rhythm can be learned (and predicted by the autoplayer).
+function Hazards.fireballAt(h, t)
+    local s = ((t / h.period + h.phase) % 1) * h.period / h.flight
+    if s >= 1 then
+        return nil
+    end
+    return h.x, h.y - 4 * h.rise * s * (1 - s)
+end
+
+-- The lava or fireball touching this actor, if any.
+function Hazards:heatTouching(a)
+    for _, h in ipairs(self.list) do
+        if h.kind == "lava" then
+            if Collision.aabbOverlap(a.x, a.y, a.halfW, a.halfH, h.x, h.y, h.w * 0.5, h.h * 0.5) then
+                return h
+            end
+        elseif h.kind == "fireball" and math.abs(h.x - a.x) < a.halfW + h.w then
+            local x, y = Hazards.fireballAt(h, self.time)
+            -- Slightly smaller than drawn: near misses should feel earned.
+            if x and Collision.aabbOverlap(a.x, a.y, a.halfW, a.halfH, x, y, h.w * 0.4, h.h * 0.4) then
+                return h
+            end
+        end
+    end
+    return nil
+end
+
+-- True where lava, spikes, a bounce pad or the path a shifter sweeps overlaps the box.
+function Hazards:isHotOrMoving(x, y, halfW, halfH)
+    for _, h in ipairs(self.list) do
+        if h.kind == "lava" or h.kind == "spike" or h.kind == "bounce" then
+            if Collision.aabbOverlap(x, y, halfW, halfH, h.x, h.y, h.w * 0.5, h.h * 0.5) then
+                return true
+            end
+        elseif h.kind == "shifter" then
+            if Collision.aabbOverlap(x, y, halfW, halfH, h.homeX + h.dx * 0.5, h.homeY + h.dy * 0.5,
+                (h.w + math.abs(h.dx)) * 0.5, (h.h + math.abs(h.dy)) * 0.5) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function Hazards:applyHeat(actors)
+    for _, a in ipairs(actors) do
+        local h = a.alive and not a.captured and self:heatTouching(a)
+        if h then
+            if (a.hazardCooldown or 0) <= 0 then
+                a.hazardCooldown = Hazards.HEAT_COOLDOWN
+                Combat.applyDamage(a, h.damage, 0, -1, 0)
+            end
+            if h.kind == "lava" and a.alive then
+                -- Thrown back out with the air jump restored: a fall costs time.
+                a.vy = -h.launch
+                a.onGround = false
+                a.standingPlatform = nil
+                a.coyoteTimer = 0
+                a.airJumpsLeft = a.movement.maxAirJumps or 0
+            end
+        end
+    end
+end
+
+-- Move one shifter by (mx, my), carrying riders and pushing bodies aside.
+-- Returns false, with everything put back, if that would crush someone.
+function Hazards:moveShifter(h, mx, my, bodies)
+    local x0, y0, x1 = self:rectOf(h)
+    local moved = {}
+    h.x, h.y = h.x + mx, h.y + my
+    local nx0, ny0, nx1, ny1 = self:rectOf(h)
+    self:syncSolids(self.tilemap)
+    for _, a in ipairs(bodies) do
+        local left, right = a.x - a.halfW, a.x + a.halfW
+        local bottom = a.y + a.halfH
+        local ax, ay = a.x, a.y
+        if right > x0 and left < x1 and bottom <= y0 + 3 and bottom > ny0 - 3 and (a.vy or 0) >= 0 then
+            ax, ay = a.x + mx, ny0 - a.halfH -- riding on top
+        elseif right > nx0 and left < nx1 and bottom > ny0 and a.y - a.halfH < ny1 then
+            if bottom <= y0 + 3 then
+                ay = ny0 - a.halfH
+            elseif mx > 0 then
+                ax = nx1 + a.halfW
+            elseif mx < 0 then
+                ax = nx0 - a.halfW
+            elseif my > 0 then
+                ay = ny1 + a.halfH
+            end
+        end
+        if ax ~= a.x or ay ~= a.y then
+            moved[#moved + 1] = { a, a.x, a.y }
+            a.x, a.y = ax, ay
+            if Collision.overlapsSolid(self.tilemap, ax, ay, a.halfW - 0.5, a.halfH - 0.5) then
+                for _, m in ipairs(moved) do
+                    m[1].x, m[1].y = m[2], m[3]
+                end
+                h.x, h.y = h.x - mx, h.y - my
+                self:syncSolids(self.tilemap)
+                return false
+            end
+        end
+    end
+    return true
+end
+
+function Hazards:updateShifters(dt)
+    if not self.tilemap then
+        return
+    end
+    local bodies
+    for _, h in ipairs(self.list) do
+        if h.kind == "shifter" and h.progress < 1 then
+            if not bodies then
+                bodies = {}
+                for _, a in ipairs(self.lastActors or {}) do
+                    if a.alive then
+                        bodies[#bodies + 1] = a
+                    end
+                end
+                bodies[#bodies + 1] = self.looseBody
+            end
+            if not h.warn then
+                for _, a in ipairs(bodies) do
+                    if a.team == "player" and a.x >= h.triggerX then
+                        h.warn = Hazards.SHIFTER_WARN
+                    end
+                end
+            elseif h.warn > 0 then
+                h.warn = h.warn - dt
+            else
+                local step = math.min(1 - h.progress, dt / h.time)
+                if self:moveShifter(h, h.dx * step, h.dy * step, bodies) then
+                    h.progress = h.progress + step
+                end
+            end
+        end
+    end
 end
 
 -- Gate solids (same shape/order as syncSolids) for a hypothetical channel
@@ -600,6 +790,8 @@ function Hazards:reset()
     self.pulseTimer = {}
     self.channelOn = {}
     self.lastActors = nil
+    self.looseBody = nil
+    self.time = 0
     for _, h in ipairs(self.list) do
         if h.kind == "net" and h.held then
             for _, actor in pairs(h.held) do
@@ -624,6 +816,10 @@ function Hazards:reset()
                 s.vy = 0
             end
             h.inside = {}
+        elseif h.kind == "shifter" then
+            h.x, h.y = h.homeX, h.homeY
+            h.progress = 0
+            h.warn = nil
         elseif h.kind == "bounce" then
             h.curAngle = normalizeAngle(h.angle, 270)
         elseif h.kind == "spike" then
@@ -833,6 +1029,7 @@ function Hazards:applyContacts(actors, combat)
     self:captureNets(actors)
 
     self:applyAttackContacts(combat)
+    self:applyHeat(actors)
 
     for _, h in ipairs(self.list) do
         if h.kind == "bounce" or h.kind == "spike" then
@@ -888,6 +1085,8 @@ function Hazards:applyContacts(actors, combat)
 end
 
 function Hazards:update(dt)
+    self.time = self.time + dt
+    self:updateShifters(dt)
     local pulseExpired = false
     for _, ch in ipairs(Hazards.CHANNELS) do
         local t = (self.pulseTimer and self.pulseTimer[ch]) or 0
@@ -987,6 +1186,18 @@ function Hazards:toConfigs()
             out[i] = {
                 kind = "gate", x = h.x, y = h.y, w = h.w, h = h.h,
                 channel = h.channel, invert = h.invert == true,
+            }
+        elseif h.kind == "lava" then
+            out[i] = { kind = "lava", x = h.x, y = h.y, w = h.w, h = h.h, damage = h.damage, launch = h.launch }
+        elseif h.kind == "fireball" then
+            out[i] = {
+                kind = "fireball", x = h.x, y = h.y, w = h.w, h = h.h, rise = h.rise,
+                flight = h.flight, period = h.period, phase = h.phase, damage = h.damage,
+            }
+        elseif h.kind == "shifter" then
+            out[i] = {
+                kind = "shifter", x = h.homeX, y = h.homeY, w = h.w, h = h.h,
+                dx = h.dx, dy = h.dy, time = h.time, triggerX = h.triggerX,
             }
         elseif h.kind == "net" then
             out[i] = {
@@ -1263,6 +1474,38 @@ local function drawNet(h, selfRef)
     drawChannelBadge(h, x0 + 8, y0 - 8, active)
 end
 
+local function drawLava(h)
+    local x0, y0 = h.x - h.w * 0.5, h.y - h.h * 0.5
+    love.graphics.setColor(0.86, 0.26, 0.08, 0.9)
+    love.graphics.rectangle("fill", x0, y0, h.w, h.h)
+    love.graphics.setColor(1.0, 0.78, 0.25, 1)
+    love.graphics.rectangle("fill", x0, y0, h.w, 3)
+end
+
+local function drawFireball(h, time)
+    local x, y = Hazards.fireballAt(h, time)
+    if x then
+        love.graphics.setColor(1.0, 0.55, 0.12, 1)
+        love.graphics.circle("fill", x, y, h.w * 0.5)
+        love.graphics.setColor(1.0, 0.92, 0.55, 1)
+        love.graphics.circle("fill", x, y, h.w * 0.25)
+    elseif Hazards.fireballAt(h, time + Hazards.FIREBALL_WARN) then
+        love.graphics.setColor(1.0, 0.75, 0.25, 0.9)
+        for i = -1, 1 do
+            love.graphics.rectangle("fill", h.x + i * 8 - 2, h.y - 6 - 8 * math.abs(math.sin(time * 14 + i)), 4, 4)
+        end
+    end
+end
+
+local function drawShifter(h, time)
+    local shake = (h.warn and h.warn > 0) and math.sin(time * 70) * 3 or 0
+    local x0, y0 = h.x - h.w * 0.5 + shake, h.y - h.h * 0.5
+    love.graphics.setColor(0.34, 0.24, 0.24, 1)
+    love.graphics.rectangle("fill", x0, y0, h.w, h.h)
+    love.graphics.setColor(0.95, 0.55, 0.30, shake ~= 0 and 1 or 0.7)
+    love.graphics.rectangle("line", x0 + 0.5, y0 + 0.5, h.w - 1, h.h - 1)
+end
+
 function Hazards:drawWater(h)
     local smooth = smoothSampleFlat(h.samples)
     if #smooth < 4 then
@@ -1322,6 +1565,12 @@ function Hazards:draw()
             drawEchoSensor(h)
         elseif h.kind == "attack_switch" then
             drawAttackSwitch(h)
+        elseif h.kind == "lava" then
+            drawLava(h)
+        elseif h.kind == "fireball" then
+            drawFireball(h, self.time)
+        elseif h.kind == "shifter" then
+            drawShifter(h, self.time)
         end
     end
 end

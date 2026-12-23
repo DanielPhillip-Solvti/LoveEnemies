@@ -110,6 +110,39 @@ function Platforms:addSwing(cfg)
     return p
 end
 
+-- Single use: shakes once an actor stands on it, then falls away.
+Platforms.CRUMBLE_DELAY = 0.35
+Platforms.CRUMBLE_GRAVITY = 1400
+
+function Platforms.crumbleOffset(t)
+    local fall = math.max(0, (t or 0) - Platforms.CRUMBLE_DELAY)
+    return math.min(4000, 0.5 * Platforms.CRUMBLE_GRAVITY * fall * fall)
+end
+
+function Platforms:addCrumble(cfg)
+    local p = {
+        id = #self.list + 1,
+        kind = "crumble",
+        homeX = cfg.x,
+        homeY = cfg.y,
+        w = cfg.w or 64,
+        h = cfg.h or 12,
+        halfW = (cfg.w or 64) * 0.5,
+        halfH = (cfg.h or 12) * 0.5,
+        oneWay = true,
+        x = cfg.x,
+        y = cfg.y,
+        prevX = cfg.x,
+        prevY = cfg.y,
+        dx = 0,
+        dy = 0,
+        ridden = false, -- set by src/collision.lua when an actor stands on it
+        crumbleTime = nil,
+    }
+    self.list[#self.list + 1] = p
+    return p
+end
+
 function Platforms:initDefaults()
     self:setConfigs(Platforms.defaultConfigs())
 end
@@ -122,6 +155,8 @@ function Platforms:setConfigs(configs)
             self:addSwing(cfg)
         elseif cfg.kind == "glide" then
             self:addGlide(cfg)
+        elseif cfg.kind == "crumble" then
+            self:addCrumble(cfg)
         end
     end
     self:evaluatePositions(false)
@@ -137,6 +172,8 @@ function Platforms:toConfigs()
                 length = p.length, maxAngle = p.maxAngle, omega = p.omega,
                 phase = p.phase, w = p.w, h = p.h, oneWay = p.oneWay,
             }
+        elseif p.kind == "crumble" then
+            out[i] = { kind = "crumble", x = p.homeX, y = p.homeY, w = p.w, h = p.h }
         else
             out[i] = {
                 kind = "glide",
@@ -151,6 +188,10 @@ end
 
 function Platforms:reset()
     self.time = 0
+    for _, p in ipairs(self.list) do
+        p.ridden = false
+        p.crumbleTime = nil
+    end
     self:evaluatePositions(false)
 end
 
@@ -172,6 +213,9 @@ function Platforms:evaluatePositions(trackDelta)
             p.angle = angle
             p.x = p.pivotX + math.sin(angle) * p.length
             p.y = p.pivotY + math.cos(angle) * p.length
+        elseif p.kind == "crumble" then
+            p.x = p.homeX
+            p.y = p.homeY + Platforms.crumbleOffset(p.crumbleTime)
         end
 
         if trackDelta then
@@ -188,6 +232,11 @@ end
 
 function Platforms:update(dt)
     self.time = self.time + dt
+    for _, p in ipairs(self.list) do
+        if p.kind == "crumble" and p.ridden then
+            p.crumbleTime = (p.crumbleTime or 0) + dt
+        end
+    end
     self:evaluatePositions(true)
 end
 
@@ -208,6 +257,15 @@ function Platforms:draw()
             love.graphics.setColor(0.96, 0.74, 0.28, 1.0)
             love.graphics.rectangle("line", x0 + 0.5, y0 + 0.5, p.w - 1, p.h - 1)
             love.graphics.rectangle("fill", x0, y0, p.w, 2.5)
+        elseif p.kind == "crumble" then
+            local shake = p.crumbleTime and math.sin(p.crumbleTime * 80) * 2 or 0
+            local x0, y0 = p.x - p.halfW + shake, p.y - p.halfH
+            love.graphics.setColor(0.36, 0.30, 0.26, 1.0)
+            love.graphics.rectangle("fill", x0, y0, p.w, p.h)
+            love.graphics.setColor(0.86, 0.66, 0.50, 1.0)
+            love.graphics.rectangle("line", x0 + 0.5, y0 + 0.5, p.w - 1, p.h - 1)
+            love.graphics.line(x0 + p.w * 0.35, y0, x0 + p.w * 0.45, y0 + p.h)
+            love.graphics.line(x0 + p.w * 0.7, y0, x0 + p.w * 0.62, y0 + p.h)
         elseif p.kind == "swing" then
             -- Pendulum arm & pivot/joint circles
             love.graphics.setColor(0.75, 0.52, 0.96, 0.45)

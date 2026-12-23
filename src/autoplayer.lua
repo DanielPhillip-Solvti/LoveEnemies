@@ -3,6 +3,7 @@ local Collision = require("src.collision")
 local Autoplayer = {}
 
 local BossBot = require("src.boss_bot")
+local ChaseBot = require("src.chase_bot")
 
 local function dist(x1, y1, x2, y2)
     local dx, dy = x2 - x1, y2 - y1
@@ -2720,6 +2721,9 @@ function Bot:update(dt)
 end
 
 function Autoplayer.new(sim)
+    if sim.chase then
+        return ChaseBot.new(sim)
+    end
     for _, e in ipairs(sim.enemies) do
         if e.boss then
             return BossBot.new(sim, e.boss)

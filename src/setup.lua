@@ -7,6 +7,7 @@ local Hazards = require("src.hazards")
 local Decor = require("src.decor")
 local Objective = require("src.objective")
 local Boss = require("src.boss")
+local Chase = require("src.chase")
 local Lure = require("src.lure")
 local UI = require("src.ui")
 
@@ -128,6 +129,9 @@ Setup.PLATFORM_FIELDS = {
         { key = "maxAngle", label = "Max Angle", step = 0.02, min = 0.05, max = 1.4, decimals = 2 },
         { key = "omega",    label = "Omega",     step = 0.05, min = 0.2, max = 6,   decimals = 2 },
     },
+    crumble = {
+        { key = "w", label = "Width", step = 4, min = 16, max = 320, decimals = 0 },
+    },
 }
 
 Setup.HAZARD_PANEL = { x = 876, y = 64, w = 392, h = 440 }
@@ -146,6 +150,27 @@ local CHANNEL_FIELD = { key = "channel", label = "Channel", values = { "", "A", 
 local PULSE_FIELD = { key = "pulse", label = "Pulse s", step = 0.5, min = 0, max = 30, decimals = 1 }
 
 Setup.HAZARD_FIELDS = {
+    lava = {
+        { key = "w",      label = "Width",  step = 8,  min = 16, max = 2048, decimals = 0 },
+        { key = "h",      label = "Height", step = 8,  min = 8,  max = 512,  decimals = 0 },
+        { key = "damage", label = "Damage", step = 5,  min = 0,  max = 200,  decimals = 0 },
+        { key = "launch", label = "Launch", step = 20, min = 0,  max = 1200, decimals = 0 },
+    },
+    fireball = {
+        { key = "rise",   label = "Rise",     step = 8,    min = 16,  max = 800, decimals = 0 },
+        { key = "flight", label = "Flight s", step = 0.1,  min = 0.3, max = 6,   decimals = 1 },
+        { key = "period", label = "Period",   step = 0.1,  min = 0.3, max = 20,  decimals = 1 },
+        { key = "phase",  label = "Phase",    step = 0.05, min = 0,   max = 1,   decimals = 2 },
+        { key = "damage", label = "Damage",   step = 5,    min = 0,   max = 200, decimals = 0 },
+    },
+    shifter = {
+        { key = "w",        label = "Width",     step = 8,   min = 8,     max = 1024, decimals = 0 },
+        { key = "h",        label = "Height",    step = 8,   min = 8,     max = 1024, decimals = 0 },
+        { key = "dx",       label = "Move X",    step = 8,   min = -2048, max = 2048, decimals = 0 },
+        { key = "dy",       label = "Move Y",    step = 8,   min = -2048, max = 2048, decimals = 0 },
+        { key = "time",     label = "Time s",    step = 0.1, min = 0.05,  max = 20,   decimals = 2 },
+        { key = "triggerX", label = "Trigger X", step = 16,  min = 0,     max = 7680, decimals = 0 },
+    },
     bounce = {
         { key = "w",        label = "Width",    step = 8,  min = 16, max = 512, decimals = 0 },
         { key = "h",        label = "Height",   step = 4,  min = 8,  max = 128, decimals = 0 },
@@ -280,6 +305,14 @@ local function normalizePlatformConfig(cfg, worldW, worldH)
             phase = clamp(numberOr(cfg.phase, 0), 0, 1),
             oneWay = cfg.oneWay ~= false,
         }
+    elseif cfg.kind == "crumble" then
+        return {
+            kind = "crumble",
+            x = clamp(numberOr(cfg.x, worldW * 0.5), 0, worldW),
+            y = clamp(numberOr(cfg.y, worldH * 0.5), 0, worldH),
+            w = clamp(numberOr(cfg.w, 64), 16, 320),
+            h = clamp(numberOr(cfg.h, 12), 4, 64),
+        }
     end
     return nil
 end
@@ -341,6 +374,8 @@ local function hazardFieldButtonRects(i)
     return minus, plus
 end
 
+local PLATFORM_LABELS = { glide = "Glide", swing = "Swing", crumble = "Crumble" }
+
 local function hazardLabel(kind)
     if kind == "bounce" then return "Bounce" end
     if kind == "spike" then return "Spike" end
@@ -351,6 +386,9 @@ local function hazardLabel(kind)
     if kind == "plate" then return "Plate" end
     if kind == "echo_sensor" then return "Echo" end
     if kind == "attack_switch" then return "Target" end
+    if kind == "lava" then return "Lava" end
+    if kind == "fireball" then return "Fireball" end
+    if kind == "shifter" then return "Shifter" end
     return kind or "?"
 end
 
@@ -761,7 +799,7 @@ function Setup:platformHitTest(x, y, platforms)
             if dist2(x, y, p.x2, p.y2) <= 64 then
                 return i, "end2"
             end
-        else
+        elseif p.kind == "swing" then
             if dist2(x, y, p.pivotX, p.pivotY) <= 81 then
                 return i, "pivot"
             end
@@ -789,6 +827,9 @@ function Setup:updatePlatformDrag(x, y)
             cfg.y1 = clamp(orig.y1 + dy, 0, worldH)
             cfg.x2 = clamp(orig.x2 + dx, 0, worldW)
             cfg.y2 = clamp(orig.y2 + dy, 0, worldH)
+        elseif cfg.kind == "crumble" then
+            cfg.x = clamp(orig.x + dx, 0, worldW)
+            cfg.y = clamp(orig.y + dy, 0, worldH)
         else
             cfg.pivotX = clamp(orig.pivotX + dx, 0, worldW)
             cfg.pivotY = clamp(orig.pivotY + dy, 0, worldH)
@@ -1356,6 +1397,7 @@ function Setup:toData()
         decor = decorConfigs,
         objective = objective,
         lure = copyTable(self.lureConfig or Lure.normalizeConfig(nil)),
+        chase = Chase.normalizeConfig(self.chaseConfig),
     }
 end
 
@@ -1373,6 +1415,7 @@ function Setup:fromData(data)
     self.objective = normalizeObjective(data.objective, self.playerSpawn)
     self.enemySpawns = cloneEnemyList(data.enemySpawns)
     self.lureConfig = Lure.normalizeConfig(data.lure)
+    self.chaseConfig = Chase.normalizeConfig(data.chase)
 
     local layout = data.tileLayout or data.layout
     self.tileLayout = normalizeLayout(layout)
@@ -1463,6 +1506,7 @@ function Setup:commitSave()
 end
 
 function Setup:resetDefaults()
+    self.chaseConfig = nil
     self.enemySpawns = cloneEnemyList(Setup.DEFAULT_ENEMY_SPAWNS)
     self.objective = normalizeObjective(nil, self.playerSpawn)
     self.lureConfig = Lure.normalizeConfig(nil)
@@ -2347,7 +2391,7 @@ local function drawPlatformPanel(setup, platforms)
         local idxLabel = ("#%d"):format(i)
         UI.text(r.x + 8, r.y + 2, idxLabel, active and accent or UI.COLORS.dim)
         local kw = love.graphics.getFont():getWidth(idxLabel)
-        UI.text(r.x + 8 + kw + 10, r.y + 2, cfg.kind == "swing" and "Swing" or "Glide", active and UI.COLORS.text or UI.COLORS.muted)
+        UI.text(r.x + 8 + kw + 10, r.y + 2, PLATFORM_LABELS[cfg.kind], active and UI.COLORS.text or UI.COLORS.muted)
     end
     if #setup.platformConfigs > shown then
         UI.text(p.x + 14, p.y + 68 + shown * 20, ("+%d more — click one on the map"):format(#setup.platformConfigs - shown), UI.COLORS.dim)
@@ -2583,7 +2627,7 @@ function Setup:drawWorld(tilemap, showFullDebug, platforms)
                 end
                 handle(p.x1, p.y1, selected)
                 handle(p.x2, p.y2, selected)
-            else
+            elseif p.kind == "swing" then
                 love.graphics.setColor(selected and 1.0 or 0.85, selected and 0.75 or 0.6, 1.0, 1.0)
                 love.graphics.circle("fill", p.pivotX, p.pivotY, 6)
                 love.graphics.setColor(0.1, 0.06, 0.16, 1.0)
